@@ -2,10 +2,11 @@
 
 ## Opening a backend
 
-`dblib.open_suite()` and `dblib.open_backend()` (`dblib/backends.py`) open
-a backend's database in one call, for code that drives it through the API
-directly: an agent, or another benchmark's harness. They use the same
-connectors as the benchmark commands (`dblib/systems/<key>/connector.py`);
+`dblib.open_backend()` (`dblib/backends.py`) opens a backend's database in
+one call, for code that drives it through the API directly: an agent, or
+another benchmark's harness. It returns a handle whose `suite()` opens one
+suite (one connection) on the default branch. It uses the same connectors
+as the benchmark commands (`dblib/systems/<key>/connector.py`);
 [embedding.md](embedding.md) covers handing a prepared database to the
 benchmark runners instead.
 
@@ -13,7 +14,7 @@ benchmark runners instead.
 import dblib
 
 # One suite (one connection) on an existing database:
-suite = dblib.open_suite("dolt", "mydb")
+suite = dblib.open_backend("dolt", "mydb").suite()
 suite.branch("experiment")
 suite.exec(["UPDATE stock SET s_quantity = s_quantity - 1 WHERE s_i_id = 7"], refs=["experiment"])
 print(suite.diff("main", "experiment").value)

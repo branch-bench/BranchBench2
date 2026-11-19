@@ -2,7 +2,7 @@
 
     import dblib
 
-    suite = dblib.open_suite("dolt", "mydb")              # an existing database
+    suite = dblib.open_backend("dolt", "mydb").suite()    # an existing database
     with dblib.open_backend("matrixone", "scratch", create=True, drop_on_close=True) as backend:
         suites = [backend.suite() for _ in range(4)]      # one connection each
 
@@ -120,10 +120,3 @@ def open_backend(backend: str, db_name: str, *, create: bool = False,
         raise
     return BackendHandle(key, connector, database, target, drop_on_close)
 
-
-def open_suite(backend: str, db_name: str, *, collector: Optional[rc.ResultCollector] = None,
-               **kwargs):
-    """``open_backend(...).suite(collector)``: one suite on the default
-    branch. ``suite.backend_handle.close()`` deletes the database when it
-    was opened with ``drop_on_close``."""
-    return open_backend(backend, db_name, **kwargs).suite(collector)

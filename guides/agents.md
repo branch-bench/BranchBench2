@@ -156,7 +156,8 @@ import anthropic
 import dblib
 from dblib.agent_tools import AgentTools, Guardrails
 
-suite = dblib.open_suite("dolt", "mydb")
+backend = dblib.open_backend("dolt", "mydb")
+suite = backend.suite()
 tools = AgentTools(suite, guardrails=Guardrails(max_live_branches=10))
 
 client = anthropic.Anthropic()

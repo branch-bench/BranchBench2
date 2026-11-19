@@ -52,8 +52,9 @@ def test_create_opens_suites_and_drops_on_close():
 def test_attach_passes_the_existing_identity_and_keeps_the_database():
     provider, database, _ = fake_connector()
     with mock.patch("dblib.backends.load_connector", return_value=provider):
-        suite = dblib.open_suite("neon", "mydb", neon_project_id="proj-1", branch_id="br-1")
-        suite.backend_handle.close()
+        backend = dblib.open_backend("neon", "mydb", neon_project_id="proj-1", branch_id="br-1")
+        assert backend.suite().backend_handle is backend
+        backend.close()
     name, existing = provider.attach.call_args.args
     assert name == "mydb" and existing.neon_project_id == "proj-1" and existing.branch_id == "br-1"
     provider.provision.assert_not_called()
@@ -103,3 +104,4 @@ def test_import_dblib_loads_no_system():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
     assert "dolt" in dblib.connector_names()
+    assert not hasattr(dblib, "open_suite")       # one entry point: open_backend

@@ -3,7 +3,7 @@
     import dblib
     from dblib.agent_tools import AgentTools
 
-    suite = dblib.open_suite("dolt", "mydb")
+    suite = dblib.open_backend("dolt", "mydb").suite()
     tools = AgentTools(suite)
     tools.definitions("anthropic")      # -> the `tools` list for the Messages API
     tools.call("branch", {"name": "fix_prices"})
