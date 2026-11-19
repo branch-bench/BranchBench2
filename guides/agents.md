@@ -124,6 +124,58 @@ format, bytes as base64.
 - Statements are SQL only, one per list item. Text is never run as
   Python.
 
+## What a session looks like
+
+Each step is one tool call: the model picks the tool and its JSON
+arguments, the harness runs `tools.call_json(name, arguments)` (or the MCP
+server does), and the JSON result goes back to the model. A real session
+on Dolt, with long results trimmed (`...`):
+
+**Create a branch**
+```json
+→ branch  {"name": "awesome_exploration", "from_ref": "main"}
+← {"status": "OK", "result": {"branch": "awesome_exploration", "from": "main"}}
+```
+
+**Change it with SQL** (only `awesome_exploration` is affected)
+```json
+→ sql  {"ref": "awesome_exploration", "statements": [
+          "UPDATE item SET price = ROUND(price * 1.1, 2) WHERE price < 1.00",
+          "SELECT name, price FROM item ORDER BY id"]}
+← {"status": "OK", "result": {"ref": "awesome_exploration", "statements": [
+     {"sql": "UPDATE ...", "status": "OK", "rowcount": 2},
+     {"sql": "SELECT ...", "status": "OK", "rowcount": 3, "columns": ["name", "price"],
+      "rows": [["apple", "1.50"], ["pear", "0.88"], ["plum", "0.83"]], "truncated": false}]}}
+```
+
+**Commit, then check what changed against `main`**
+```json
+→ commit  {"ref": "awesome_exploration", "message": "raise prices under 1.00 by 10%"}
+← {"status": "OK", "result": {"commit": "r7vfog0c2jr0j6f1lroniarcbcr12r4d"}}
+
+→ diff  {"from_ref": "main", "to_ref": "awesome_exploration"}
+← {"status": "OK", "result": {"rows_added": 0, "rows_deleted": 0, "rows_modified": 2,
+     "tables": [{"table_name": "item", "rows_modified": 2, ...}],
+     "schema": {"changed": false, ...}}}
+```
+
+**Merge it into `main`, then clean up**
+```json
+→ merge  {"into": "main", "source": "awesome_exploration"}
+← {"status": "OK", "result": {"fast_forward": true, "conflicts": 0, "conflict_tables": [], ...}}
+
+→ delete  {"ref": "awesome_exploration"}
+← {"status": "OK", "result": {"deleted": "awesome_exploration"}}
+```
+
+A call that fails or is refused has the same shape, with an `error` in
+place of the `result`, and the agent can adjust:
+
+```json
+→ sql  {"ref": "main", "statements": ["SELECT dolt_checkout('awesome_exploration')"]}
+← {"status": "REFUSED", "error": "statement 1: dolt_checkout() changes branches or commits; use the branch tools. Nothing was run."}
+```
+
 ## Guardrails
 
 - **Protected branches** (off by default). `protect_default=True`
