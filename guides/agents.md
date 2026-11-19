@@ -24,8 +24,9 @@ compose servers work with the defaults; Chronos also needs
 `export PGSQL_USER=postgres`, and Neon `export NEON_API_KEY_ORG=...`
 ([environment.md](environment.md)).
 
-**2. Create and seed the database.** Seed it through the suite, not the
-agent tools: the tools refuse writes to the default branch.
+**2. Create and seed the database** with your own setup code, through the
+suite (the plain API, without the agent's guardrails), so the agent starts
+from known data:
 
 ```python
 import dblib
@@ -71,9 +72,11 @@ Instead of step 2, the server can make a throwaway database for each
 session: `--create --sql-dump data.sql --drop-on-exit`.
 
 **Before the agent starts:**
-- **It works on branches.** The default branch is protected: the agent
-  creates a branch, changes it, checks it with `diff`, and `merge`s it
-  back. Turn this off with `Guardrails(protected=())` or `--no-protect`.
+- **It may write anywhere, unless you protect branches.** By default the
+  agent can write to the default branch like an ordinary database. With
+  `Guardrails(protect_default=True)` or `--protect-default`, the default
+  branch takes no direct writes: the agent creates a branch, changes it,
+  checks it with `diff`, and `merge`s it back.
 - **Its SQL stays on one branch.** Engine branching SQL, `USE`, `SET`,
   `BEGIN` and other databases are refused; `atomic: true` runs a list as
   one transaction.
@@ -123,11 +126,14 @@ format, bytes as base64.
 
 ## Guardrails
 
-- **Protected branches.** By default, the default branch is protected. It
-  takes no direct writes and can't be reset, reverted, rebased or deleted;
-  it changes only by merges into it. The agent works on its own branch and
-  merges when it's done. You can protect other branches, none, or forbid
-  merges too.
+- **Protected branches** (off by default). `protect_default=True`
+  (`--protect-default`) protects the default branch, and `protected=(...)`
+  (`--protect BRANCH`) names others. A protected branch takes no direct
+  writes and can't be reset, reverted, rebased or deleted; it changes only
+  by merges into it, so the agent works on its own branch and merges when
+  it's done, and a mistake stays on that branch. `allow_merge_into_protected=False`
+  (`--no-merge-into-protected`) forbids the merges too, leaving them to
+  you.
 - **SQL that stays on its branch.** `dblib/sql_guard.py` refuses:
   - the engine's own branching SQL (`dolt_checkout()`, `CALL DOLT_*`,
     MatrixOne `DATA BRANCH`, SeekDB `FORK DATABASE`,
@@ -204,7 +210,7 @@ Other clients take the same command in their MCP server configuration.
 | `--create` | Create the database first (drops one of that name); add `--sql-dump FILE` to load a dump |
 | `--drop-on-exit` | Drop the database when the server stops |
 | `--read-only` | Reads only |
-| `--protect BRANCH`, `--no-protect`, `--no-merge-into-protected` | Choose protected branches |
+| `--protect-default`, `--protect BRANCH`, `--no-merge-into-protected` | Protect the default branch, or others (none by default) |
 | `--max-live-branches N`, `--max-rows N`, `--timeout S` | Limits |
 | `--record DIR` | Write every operation to `DIR/<run id>.parquet` (as the benchmarks do; `--run-id` names it) |
 

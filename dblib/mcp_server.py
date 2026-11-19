@@ -95,9 +95,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--drop-on-exit", action="store_true", help="drop the database when the server stops")
     p.add_argument("--neon-project-id", help="Neon: project of an existing database")
     p.add_argument("--read-only", action="store_true", help="reads only: no SQL writes, no branch changes")
-    p.add_argument("--protect", action="append", metavar="BRANCH",
-                   help="protected branch (repeatable; default: the default branch)")
-    p.add_argument("--no-protect", action="store_true", help="protect no branch")
+    p.add_argument("--protect-default", action="store_true",
+                   help="protect the default branch: the agent changes it only by merging into it")
+    p.add_argument("--protect", action="append", default=[], metavar="BRANCH",
+                   help="protect another branch (repeatable)")
     p.add_argument("--no-merge-into-protected", action="store_true",
                    help="protected branches take no merges either")
     p.add_argument("--max-live-branches", type=int)
@@ -136,7 +137,7 @@ def main(argv=None) -> int:
     try:
         suite = backend.suite(collector)
         guard = Guardrails(
-            protected=() if args.no_protect else (tuple(args.protect) if args.protect else None),
+            protected=tuple(args.protect), protect_default=args.protect_default,
             read_only=args.read_only,
             allow_merge_into_protected=not args.no_merge_into_protected,
             max_live_branches=args.max_live_branches, max_rows=args.max_rows,

@@ -17,10 +17,10 @@ REFUSED (a guardrail said no) or INVALID (bad arguments, unknown tool); an
 Agent SQL is a list of statements run on one ref (dblib.sql_guard checks
 each one first); it is never Python. The guardrails (``Guardrails``):
 
-- protected branches (default: the backend's default branch) take no
-  direct writes and cannot be reset, reverted, rebased or deleted; they
-  change only by merging into them (unless ``allow_merge_into_protected``
-  is off);
+- protected branches (none by default; ``protect_default`` protects the
+  backend's default branch, ``protected`` names others) take no direct
+  writes and cannot be reset, reverted, rebased or deleted; they change
+  only by merging into them (unless ``allow_merge_into_protected`` is off);
 - ``read_only`` leaves only reads: list_branches, capabilities, log, diff
   and SELECT-like SQL;
 - ``max_live_branches`` caps branch creation;
@@ -62,7 +62,8 @@ REFUSED, INVALID, ERROR = "REFUSED", "INVALID", "ERROR"
 
 @dataclass
 class Guardrails:
-    protected: Optional[tuple] = None        # None: the default branch only; () protects nothing
+    protected: tuple = ()                     # branches that take no direct writes
+    protect_default: bool = False             # also protect the backend's default branch
     read_only: bool = False
     allow_merge_into_protected: bool = True
     max_live_branches: Optional[int] = None
@@ -232,10 +233,10 @@ class AgentTools:
                                or (handle.default_branch if handle is not None else None)
                                or "main")
         self.guardrails = guardrails or Guardrails()
-        if self.guardrails.protected is None:
-            self.protected = frozenset({self.default_branch})
-        else:
-            self.protected = frozenset(self.guardrails.protected)
+        protected = set(self.guardrails.protected or ())
+        if self.guardrails.protect_default:
+            protected.add(self.default_branch)
+        self.protected = frozenset(protected)
         self.dialect = dialect or DIALECTS.get(suite.BACKEND_NAME, "postgres")
         self.label = label
         self.hide_unsupported = hide_unsupported

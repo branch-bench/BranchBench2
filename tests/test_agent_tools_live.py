@@ -58,7 +58,7 @@ def ok(r):
 def test_tools_end_to_end(backend):
     key, handle, suite = backend
     main = handle.default_branch
-    tools = AgentTools(suite, guardrails=Guardrails(max_rows=2))
+    tools = AgentTools(suite, guardrails=Guardrails(max_rows=2, protect_default=True))
     impl = suite.implementation()
 
     lb = ok(tools.call("list_branches"))

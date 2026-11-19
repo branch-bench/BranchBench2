@@ -42,7 +42,7 @@ def run(coro):
 
 
 def test_in_memory_session():
-    tools = AgentTools(seeded())
+    tools = AgentTools(seeded(), guardrails=Guardrails(protect_default=True))
     calls = []
 
     async def go():
@@ -131,3 +131,15 @@ def test_stdio_cli_flags():
                 caps = data(await client.call_tool("capabilities", {}))["result"]["guardrails"]
                 assert caps["read_only"] is True and caps["max_rows"] == 1
     run(go())
+
+
+def test_stdio_protection_is_opt_in():
+    async def go(*flags):
+        async with stdio_client(_params(*flags)) as (r, w):
+            async with ClientSession(r, w) as client:
+                await client.initialize()
+                caps = data(await client.call_tool("capabilities", {}))["result"]["guardrails"]
+                write = data(await client.call_tool("sql", {"ref": "main", "statements": ["DELETE FROM t WHERE id = 1"]}))
+                return caps["protected"], write["status"]
+    assert run(go()) == ([], "OK")                                   # default: main is writable
+    assert run(go("--protect-default", "--protect", "prod")) == (["main", "prod"], "REFUSED")

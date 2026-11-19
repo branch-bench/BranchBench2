@@ -101,7 +101,7 @@ def test_mcp_annotations(tools):
 def test_branch_change_diff_reset_delete_flow(tools, suite):
     lb = tools.call("list_branches")
     assert lb == {**lb, "status": "OK"}
-    assert lb["result"] == {"branches": ["main"], "default_branch": "main", "protected": ["main"]}
+    assert lb["result"] == {"branches": ["main"], "default_branch": "main", "protected": []}
     assert list(lb)[0] == "status"
 
     assert tools.call("branch", {"name": "feat"})["result"] == {"branch": "feat", "from": "main"}
@@ -137,7 +137,7 @@ def test_capabilities(tools):
     assert c["backend"] == "fake" and c["sql_dialect"] == "postgres"
     assert c["branch_operations"]["merge"] == "unsupported"
     assert c["branch_operations"]["branch"] == "native"
-    assert c["guardrails"]["protected"] == ["main"] and c["guardrails"]["read_only"] is False
+    assert c["guardrails"]["protected"] == [] and c["guardrails"]["read_only"] is False
 
 
 def test_every_call_is_recorded_with_a_label(tools, suite):
@@ -205,7 +205,14 @@ def test_a_refused_statement_runs_nothing(tools, suite):
 
 # --- guardrails ------------------------------------------------------------
 
-def test_protected_branch_takes_no_direct_writes(tools, suite):
+def test_the_default_branch_is_writable_by_default(tools, suite):
+    assert tools.call("sql", {"ref": "main", "statements": ["DELETE FROM t WHERE id = 1"]})["status"] == "OK"
+    assert count(suite, "main") == 2
+
+
+def test_protected_branch_takes_no_direct_writes(suite):
+    tools = AgentTools(suite, guardrails=Guardrails(protect_default=True))
+    assert tools.call("list_branches")["result"]["protected"] == ["main"]
     before = len(suite.result_collector.results)
     for stmts in (["DELETE FROM t"], ["SELECT 1", "UPDATE t SET v = 'x'"], ["CREATE TABLE u (x int)"]):
         r = tools.call("sql", {"ref": "main", "statements": stmts})
@@ -223,20 +230,21 @@ def test_protected_branch_takes_no_direct_writes(tools, suite):
 
 def test_merge_into_protected(suite):
     s = seeded(MergingFake)
-    tools = AgentTools(s)
+    tools = AgentTools(s, guardrails=Guardrails(protect_default=True))
     tools.call("branch", {"name": "feat"})
     tools.call("sql", {"ref": "feat", "statements": ["DELETE FROM t WHERE id = 3"]})
     r = tools.call("merge", {"into": "main", "source": "feat"})
     assert r["status"] == "OK" and count(s, "main") == 2
 
-    strict = AgentTools(seeded(MergingFake), guardrails=Guardrails(allow_merge_into_protected=False))
+    strict = AgentTools(seeded(MergingFake), guardrails=Guardrails(protect_default=True,
+                                                                  allow_merge_into_protected=False))
     strict.call("branch", {"name": "feat"})
     r = strict.call("merge", {"into": "main", "source": "feat"})
     assert r["status"] == "REFUSED" and "protected" in r["error"]
 
 
 def test_custom_and_no_protection(suite):
-    tools = AgentTools(suite, guardrails=Guardrails(protected=("prod",)))
+    tools = AgentTools(suite, guardrails=Guardrails(protected=("prod",)))    # main stays writable
     assert tools.call("sql", {"ref": "main", "statements": ["DELETE FROM t WHERE id = 1"]})["status"] == "OK"
     tools.call("branch", {"name": "prod"})
     assert tools.call("sql", {"ref": "prod", "statements": ["DELETE FROM t"]})["status"] == "REFUSED"
