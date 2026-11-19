@@ -1,86 +1,147 @@
-# Add a database to BranchBench
+# Contributing to BranchBench
 
-Submit the complete database integration in this repository. The engine CLI
-must work without the leaderboard. After the merge, this repository measures
-the system on a fresh EC2 worker, and the leaderboard publishes the result.
+There are three things to add:
 
-Create one self-contained directory:
+- **a database system**, so every benchmark (and every agent) can run on
+  it: below;
+- **a workload scenario**: [guides/adding_a_scenario.md](guides/adding_a_scenario.md),
+  starting from the working template in `macrobench/scenarios/template.py`;
+- **an agent workflow** on a branchable database, through the tool layer or
+  the MCP server: [guides/agents.md](guides/agents.md).
+
+## Add a database system
+
+A system is one directory, `dblib/systems/<system>/` (a lowercase key with
+digits or underscores). The engine discovers it there; there is no registry
+to edit.
 
 ```text
 dblib/systems/<system>/
 ├── __init__.py
-├── adapter.py
-├── connector.py
-├── system.json
-├── README.md
-├── install          # optional
-├── start            # required for self-hosted systems
-├── check            # required for self-hosted systems
-└── stop             # required for self-hosted systems
+├── adapter.py       # branch operations on one connection
+├── connector.py     # create, load and delete the benchmark database
+├── system.json      # metadata; for a self-hosted system, how its server runs
+└── README.md
 ```
 
-## 1. Implement the adapter
+These four files are all the engine needs: every command (`macrobench.runner`,
+`microbench.verbs`, `microbench.runner2`, `dblib.open_backend()`, the agent
+tools and the MCP server) runs on the system against a server you start
+yourself. To be benchmarked on the leaderboard, a self-hosted system also
+says how its server runs (step 3), usually as a container image in
+`system.json`.
 
-Add `dblib/systems/<system>/adapter.py`, using a lowercase system key with digits or underscores.
-Subclass `DBToolSuite` from `dblib.db_api`. Implement the supported protected
-hooks, including connection management and storage measurement.
+### 1. The adapter
 
-Declare which verbs are native or simulated. Report unsupported operations
-through the existing API. Do not modify workload logic to hide a provider's
-unsupported behavior. Reuse `dblib/mysql_common.py`, `dblib/pg_merge.py`, and
-`dblib/util.py` where their existing behavior fits.
+Subclass `DBToolSuite` from `dblib.db_api` and implement the hooks the
+system supports: `_branch_impl`, `_commit_impl`, `_diff_impl`, `_log_impl`,
+`_merge_impl`, `_rebase_impl`, `_revert_impl`, `_reset_impl`, `_delete_impl`,
+plus `_connect_impl` (switch the connection to a branch) and
+`_storage_bytes`. [guides/api.md](guides/api.md) describes the interface.
 
-## 2. Implement the connector
+- Declare in `IMPLEMENTATION` which operations are `native` (one of the
+  system's own primitives), `composed` or `simulated`.
+- Leave out what the system cannot do: the API reports it as unsupported,
+  and a workload that needs it stops there. Do not change workload logic to
+  hide a missing operation.
+- Reuse `dblib/mysql_common.py`, `dblib/pg_merge.py` and `dblib/util.py`
+  where they fit. A system that speaks an existing protocol can often
+  subclass that protocol's adapter (`dblib/systems/ik_db_test/` reuses Dolt's
+  under its own name).
 
-Add `dblib/systems/<system>/connector.py` and use the contract in `dblib/connector.py`.
-Follow a working connector for the same protocol.
+### 2. The connector
 
-The connector supplies these operations:
+Subclass `Connector` from `dblib.connector` and export it as `CONNECTOR`.
+Start from a working connector for the same protocol. It supplies:
 
-- Create or open the benchmark database.
-- Load a dataset and construct a `PreparedTarget`.
-- Open an independent adapter instance for each requested worker.
-- Delete the run's database resources and verify their absence.
-- Report the connection scope and provider version without secrets.
-- Check hosted account access before provisioning, when applicable.
+- `provision(db)` / `attach(db, existing)`: create or open the database;
+- `load(database, dump)`: load a SQL dump;
+- `prepare_target(database)`: a `PreparedTarget` whose factory opens one
+  adapter per worker;
+- `delete(db)` and `exists(db)`: delete everything named after the run, and
+  check that it is gone;
+- `version()` (also how the lifecycle checks the server is ready), `scope()`
+  (the connection scope, without secrets), and `preflight()` for hosted
+  accounts.
 
-Export the connector class as `CONNECTOR`. The engine discovers complete
-packages in `dblib/systems/` without a separate registry table. Its loader creates a
-connector with a caller-selected recovery directory. Preserve cleanup errors
-and recovery information. Validate database identifiers before using them in
-provider calls. Read credentials from the process environment only.
+Validate database identifiers before using them in provider calls, read
+credentials from the process environment only, and keep cleanup errors
+visible.
 
-Add `system.json` and a README to the same directory. For a self-hosted
-database, add `start`, `check`, and `stop`. Add `install` only when the runner
-must install the server. Lifecycle scripts receive `DBFORK_STATE_DIR` and must
-store their PID and recovery files there.
+### 3. system.json and the server
 
-## 3. Verify engine use
+```json
+{
+  "system": "IK-DB-test",
+  "proprietary": "no",
+  "hosted": "no",
+  "tuned": "no",
+  "tags": ["MySQL protocol", "Git-style branches"],
+  "requirements": "Docker; the server is the dolthub/dolt-sql-server image.",
+  "credentials": [],
+  "server": {
+    "image": "dolthub/dolt-sql-server:2.4.2",
+    "command": ["sh", "-c", "... exec dolt sql-server --host 127.0.0.1 --port {port} --data-dir /var/lib/dolt"],
+    "port": 3306,
+    "port_env": "DOLT_MYSQL_PORT",
+    "data": {"path": "/var/lib/dolt", "env": "DOLT_MYSQL_DATA_DIR"},
+    "env": {"HOME": "/tmp"}
+  }
+}
+```
 
-Add focused tests for the adapter's behavior and connector lifecycle.
-Keep fake-database tests independent of live services. Clearly separate
-live tests that need a server or can create billable resources.
+The metadata fields are required. `hosted` is `yes` for a service reached
+over the network with credentials (list their environment variables in
+`credentials`), `no` for a server the benchmark machine runs.
 
-Check all three standalone entry points without the leaderboard installed:
+For a self-hosted system, the optional `server` block is the container that
+runs its server. `python -m dblib.systems.lifecycle <system> start|check|stop`
+runs it, and so does the leaderboard:
+
+| Field | |
+|---|---|
+| `image` | required; pinned to a tag or digest |
+| `port` | required; where the adapter connects |
+| `port_env` | the variable the adapter reads its port from; when set, the server listens there instead, as `{port}` in `command` |
+| `command` | replaces the image's entrypoint |
+| `data` | the data directory in the container (`path`) and the variable the adapter measures storage in (`env`); that host directory is mounted there |
+| `env` | fixed variables in the container |
+| `user` | `host` (default: files belong to the benchmark user) or `root` |
+
+The container runs with host networking (port mapping measured about 7%
+slower per operation; host networking matched a native server), no resource
+limits and capped logs. Readiness is the connector's `version()`, so there
+is no check to write.
+
+A server that cannot run in a container (`file_copy` needs PostgreSQL on a
+reflink filesystem) ships `start`, `check` and `stop` scripts instead, plus
+an optional `install`; see `dblib/systems/dolt_mysql/` for the conventions
+(`$DBFORK_STATE_DIR/<system>.pid`, stop only what start launched). Give one
+or the other, not both. A system with neither still works with every engine
+command, but the leaderboard cannot run it.
+
+### 4. Check it
+
+Add focused tests for the adapter and the connector. Keep fake-database
+tests independent of live services, and keep tests that need a server or
+can create billable resources separate.
 
 ```bash
-uv sync --frozen
-uv run --frozen python -m microbench.runner2 --help
-uv run --frozen python -m macrobench.runner --help
-uv run --frozen python -m microbench.verbs --help
-uv run --frozen python -m pytest tests/test_runners.py
+uv sync
+uv run python -m pytest tests/test_systems.py tests/test_runners.py
+uv run python -m dblib.systems.lifecycle <system> start        # a server block or scripts
+uv run python -m macrobench.runner --config macrobench/configs/context_mgmt_mini.textproto \
+    --backend <system> --db-name scratch_s2 --outdir run_stats/check
+uv run python -m dblib.systems.lifecycle <system> stop
 uv build
 ```
 
-Then run an appropriate workload against a disposable database using
-`--backend <system>` and `--db-name <name>`. Check recorded failures,
-unsupported operations, work counts, and cleanup. A `completed` status
-alone does not prove that every unit succeeded.
+Check the recorded failures, unsupported operations, work counts and
+cleanup, not only the status: a `completed` run can still hold failed
+operations. Submit the package, its tests and any dependency change in one
+engine PR, and say which checks used a live database.
 
-Submit the complete system package, tests, and required dependency changes in
-one engine PR. State which checks used a live database.
-
-## 4. Publication
+### 5. Publication
 
 The database maker does not change the leaderboard repository. When a
 maintainer merges the pull request into `main`, the workflow

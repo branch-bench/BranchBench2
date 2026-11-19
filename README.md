@@ -35,7 +35,7 @@ system packages on EC2 workers and put the records in a private S3 bucket.
 The separate [leaderboard application](https://github.com/branch-bench/BranchBench2-Leaderboard)
 imports those records and owns validation, publication and the website. See
 the [ownership requirements](requirements/README.md) and, to add a database,
-[CONTRIBUTING.md](CONTRIBUTING.md).
+a scenario or an agent workflow, [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Quick start
 
@@ -106,7 +106,7 @@ records it.
 | [guides/embedding.md](guides/embedding.md) | Calling the runners from another application through `PreparedTarget` |
 | [guides/results.md](guides/results.md) | Output files and the plotting scripts, including the paper's figures |
 | [guides/environment.md](guides/environment.md) | Environment variables |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Adding a database system |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Adding a database system, a scenario or an agent workflow |
 | [scripts/ci/README.md](scripts/ci/README.md) | Benchmark runs on EC2 and publication |
 
 ## Repository layout

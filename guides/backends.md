@@ -4,10 +4,11 @@ Each backend is a package in `dblib/systems/<key>/`: an adapter
 (`adapter.py`, a `DBToolSuite` subclass implementing the hooks of
 [api.md](api.md) on one system's branching primitives), a connector
 (`connector.py`, which creates, loads and deletes the benchmark database),
-`system.json` metadata, a README with the system's setup and how each
-operation is implemented, and for self-hosted systems `start`, `check` and
-`stop` scripts. [CONTRIBUTING.md](../CONTRIBUTING.md) describes how to add
-one.
+`system.json` metadata, and a README with the system's setup and how each
+operation is implemented. A self-hosted system may also say how its server
+runs: a container image in `system.json` (the `server` block) or `start`,
+`check` and `stop` scripts. [CONTRIBUTING.md](../CONTRIBUTING.md) describes
+how to add one.
 
 The adapter reports, per operation, whether it is **native** (the system's
 own primitive), **composed** (several native primitives driven by the
@@ -71,6 +72,12 @@ The SeekDB service sets `undo_retention = 86400` on first start
 (`compose/seekdb-init/`), and the Chronos PostgreSQL runs with
 `max_locks_per_transaction = 1024`; both are needed for full-size runs.
 
-Each self-hosted system's `start`, `check` and `stop` scripts are the
-other way to run its server: they install nothing (except `install`, where
-present) and keep their PID and logs in `DBFORK_STATE_DIR`.
+Each self-hosted system's lifecycle is the other way to run its server:
+
+```bash
+uv run python -m dblib.systems.lifecycle <key> start     # also: check, stop, status
+```
+
+runs its `server` container (with host networking, the data directory
+bind-mounted from the host) or its `start`/`check`/`stop` scripts, keeping
+the PID and logs in `DBFORK_STATE_DIR`.
