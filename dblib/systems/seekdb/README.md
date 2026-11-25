@@ -5,6 +5,8 @@ The adapter lives in the engine at `dblib/systems/seekdb/adapter.py`. Its databa
 Runs against SeekDB (OceanBase's MySQL-compatible server, port 2881). Install
 and start it with `brew tap oceanbase/seekdb && brew install seekdb &&
 seekdb-start`, or run a source build's `bin/seekdb` from its base directory.
+On Linux x86_64, `install` downloads the v1.4.1 release archive into
+`~/seekdb`.
 
 Connection settings come from `SEEKDB_HOST` (default `127.0.0.1`),
 `SEEKDB_PORT` (`2881`), `SEEKDB_USER` (`root`) and `SEEKDB_PASSWORD` (empty).
