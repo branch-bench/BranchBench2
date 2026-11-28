@@ -11,7 +11,7 @@ Claude Code:
         python -m dblib.mcp_server --backend dolt --db mydb
 
 Connection settings come from the process environment, as for every
-backend (guides/environment.md). ``--record DIR`` writes every operation the
+backend (guides/backends.md, "Environment variables"). ``--record DIR`` writes every operation the
 agent runs to a parquet file in the benchmarks' result format.
 """
 

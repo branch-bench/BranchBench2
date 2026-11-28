@@ -142,7 +142,7 @@ remaining options (remote servers, co-located drivers, storage).
 ## From Python
 
 The embedding application provisions a database, wraps it in a
-`dblib.target.PreparedTarget` (see [embedding.md](embedding.md))
+`dblib.target.PreparedTarget` (see [api.md](api.md#running-the-benchmarks-from-your-own-code))
 and calls `run` with the runner's own options:
 
 ```python

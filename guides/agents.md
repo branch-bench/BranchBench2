@@ -22,7 +22,7 @@ docker compose up -d --wait doltgres
 Connection settings come from the process environment, not from files. The
 compose servers work with the defaults; Chronos also needs
 `export PGSQL_USER=postgres`, and Neon `export NEON_API_KEY_ORG=...`
-([environment.md](environment.md)).
+([backends.md](backends.md#environment-variables)).
 
 **2. Create and seed the database** with your own setup code, through the
 suite (the plain API, without the agent's guardrails), so the agent starts
@@ -267,7 +267,7 @@ Other clients take the same command in their MCP server configuration.
 | `--record DIR` | Write every operation to `DIR/<run id>.parquet` (as the benchmarks do; `--run-id` names it) |
 
 Connection settings come from the process environment, as for the
-benchmarks ([environment.md](environment.md)). The server logs to stderr.
+benchmarks ([backends.md](backends.md#environment-variables)). The server logs to stderr.
 
 ## Tests
 

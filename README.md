@@ -97,14 +97,12 @@ records it.
 
 | Guide | What it covers |
 |---|---|
-| [guides/api.md](guides/api.md) | The Python API: branch operations, refs, `exec()`, conflict resolution, result rows |
+| [guides/api.md](guides/api.md) | The Python API: opening a backend, branch operations, `exec()`, result rows, and running the benchmarks from your own code |
 | [guides/macrobench.md](guides/macrobench.md) | The six scenarios, their configuration and intensity knobs, running them, storage measurement |
 | [guides/adding_a_scenario.md](guides/adding_a_scenario.md) | Writing a new scenario: the class, its parameters and checks, tables, configs, tests |
 | [guides/agents.md](guides/agents.md) | Running an LLM agent on a branchable database: the tools, guardrails, and the MCP server |
 | [guides/microbench.md](guides/microbench.md) | The per-operation microbenchmark, the single-operation runner and the latency/throughput scripts |
-| [guides/backends.md](guides/backends.md) | Every backend, what it supports, Docker Compose; each system's own README has its setup |
-| [guides/embedding.md](guides/embedding.md) | Calling the runners from another application through `PreparedTarget` |
-| [guides/environment.md](guides/environment.md) | Environment variables |
+| [guides/backends.md](guides/backends.md) | Every backend, what it supports, Docker Compose, environment variables; each system's own README has its setup |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Adding a database system, a scenario or an agent workflow |
 | [scripts/ci/README.md](scripts/ci/README.md) | Benchmark runs on EC2 and publication |
 
