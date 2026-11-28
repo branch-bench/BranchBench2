@@ -7,6 +7,7 @@ runs="${DBFORK_STATE_DIR:?DBFORK_STATE_DIR is required}"
 [ -f "$runs/file_copy.pid" ] && kill -0 "$(cat "$runs/file_copy.pid")" 2>/dev/null || exit 1
 
 "${PYTHON:-python3}" - <<'EOF'
+import getpass
 import os
 
 import psycopg2
@@ -16,7 +17,7 @@ from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 host = os.environ.get("FILE_COPY_HOST") or os.environ.get("PGSQL_HOST") or os.environ.get("DBFORK_SERVER_HOST", "localhost")
 port = int(os.environ.get("FILE_COPY_PORT") or os.environ.get("PGSQL_PORT", "5433"))
 password = os.environ.get("PGSQL_PASSWORD", "")
-target_user = os.environ.get("PGSQL_USER", "elaineang")
+target_user = os.environ.get("PGSQL_USER") or getpass.getuser()
 bootstrap_users = []
 for u in (os.environ.get("USER"), target_user, "postgres"):
     if u and u not in bootstrap_users:

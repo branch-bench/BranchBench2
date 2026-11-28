@@ -8,7 +8,7 @@ FILE_COPY`; with `file_copy_method = clone` (the run sets it server-wide,
 `FILE_COPY_METHOD`) the data files are reflinked, so on a copy-on-write
 file system (XFS with `reflink=1`, Btrfs, APFS) a clone shares its blocks
 with the template until either side writes. Connection settings come from
-`PGSQL_USER`, `PGSQL_PASSWORD`, `PGSQL_HOST`, `PGSQL_PORT`. This repository's server is PostgreSQL 18 on an XFS loop volume
+`PGSQL_USER` (default: your OS user), `PGSQL_PASSWORD`, `PGSQL_HOST`, `PGSQL_PORT`. This repository's server is PostgreSQL 18 on an XFS loop volume
 mounted at `/mnt/pgbench` (`sudo -u postgres /usr/lib/postgresql/18/bin/pg_ctl
 -D /mnt/pgbench/pgdata -l /mnt/pgbench/pg.log start`, port 5434).
 

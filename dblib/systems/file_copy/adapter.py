@@ -51,6 +51,7 @@ run switches to).
 """
 
 import contextlib
+import getpass
 import hashlib
 import os
 import threading
@@ -66,7 +67,9 @@ from dblib.pg_merge import META_PREFIX, PgMergeMixin, _q, empty_diff
 import dblib.result_collector as rc
 from dblib import util as dbutil
 
-PGSQL_USER = os.environ.get("PGSQL_USER", "elaineang")
+# Default: the OS user, which is libpq's default and the superuser that
+# dblib/systems/file_copy/start creates (initdb runs as the calling user).
+PGSQL_USER = os.environ.get("PGSQL_USER") or getpass.getuser()
 PGSQL_PASSWORD = os.environ.get("PGSQL_PASSWORD", "")
 # FILE_COPY_HOST/FILE_COPY_PORT when this Postgres is not the one Chronos uses.
 PGSQL_HOST = (os.environ.get("FILE_COPY_HOST") or os.environ.get("PGSQL_HOST")
