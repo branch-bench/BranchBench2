@@ -33,9 +33,9 @@ runs without a leaderboard checkout. It also owns the benchmark workflow:
 `.github/workflows/run-benchmarks.yml` and `scripts/ci/` measure merged
 system packages on EC2 workers and put the records in a private S3 bucket.
 The separate [leaderboard application](https://github.com/branch-bench/BranchBench2-Leaderboard)
-imports those records and owns validation, publication and the website. See
-the [ownership requirements](requirements/README.md) and, to add a database,
-a scenario or an agent workflow, [CONTRIBUTING.md](CONTRIBUTING.md).
+imports those records and owns validation, publication and the website. To
+add a database, a scenario or an agent workflow, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Quick start
 
@@ -104,7 +104,6 @@ records it.
 | [guides/microbench.md](guides/microbench.md) | The per-operation microbenchmark, the single-operation runner and the latency/throughput scripts |
 | [guides/backends.md](guides/backends.md) | Every backend, what it supports, Docker Compose; each system's own README has its setup |
 | [guides/embedding.md](guides/embedding.md) | Calling the runners from another application through `PreparedTarget` |
-| [guides/results.md](guides/results.md) | Output files and the plotting scripts, including the paper's figures |
 | [guides/environment.md](guides/environment.md) | Environment variables |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Adding a database system, a scenario or an agent workflow |
 | [scripts/ci/README.md](scripts/ci/README.md) | Benchmark runs on EC2 and publication |
@@ -122,7 +121,6 @@ db_setup/           # the CH-benCHmark schema and seed dataset, plus loader scri
 compose/            # files the Docker Compose services mount
 guides/             # the documentation above
 tests/              # offline tests (fake backend) and live tests per backend
-requirements/       # ownership and standalone execution requirements
 util/               # shared helpers
 ```
 

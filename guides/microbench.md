@@ -21,7 +21,7 @@ repeated, and records latency and storage per repetition;
 The servers must already be up (Docker Compose, see
 [backends.md](backends.md)); the script starts nothing. Results go to
 `<outroot>/<backend>/micro_verbs_<backend>_w<W>.parquet` with a
-`_stats.json`; the `plot_micro_*` scripts in [results.md](results.md) draw
+`_stats.json`; the `plot_micro_*` scripts in `scripts/plotting/` draw
 them. The script's header documents every option.
 
 ### Running the driver directly
