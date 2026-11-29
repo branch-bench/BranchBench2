@@ -2,10 +2,13 @@
 # Ensure PostgreSQL 18 and the Chronos Python library (chronos-core) are installed.
 set -euo pipefail
 
+export PATH="$HOME/.local/bin:$PATH"
+
 bash "$(dirname "$0")/../file_copy/install"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 py="${PYTHON:-python3}"
+chronos_spec="chronos-core @ git+https://github.com/mitdbg/chronos@607418d4d06ba1a67be0e9e5a7617132f265a87c#subdirectory=packages/chronos-core"
 
 check_chronos() {
     if command -v uv >/dev/null 2>&1 && [ -f "$repo_root/pyproject.toml" ]; then
@@ -32,8 +35,10 @@ if [ -n "${CHRONOS_PIP_SPEC:-}" ]; then
     fi
 elif command -v uv >/dev/null 2>&1 && [ -f "$repo_root/pyproject.toml" ]; then
     (cd "$repo_root" && uv sync --frozen --extra chronos >/dev/null)
+elif command -v uv >/dev/null 2>&1; then
+    uv pip install --python "$py" "$chronos_spec" >/dev/null
 else
-    "$py" -m pip install "chronos-core @ git+https://github.com/mitdbg/chronos@607418d4d06ba1a67be0e9e5a7617132f265a87c#subdirectory=packages/chronos-core" >/dev/null
+    "$py" -m pip install "$chronos_spec" >/dev/null
 fi
 
 if check_chronos; then
