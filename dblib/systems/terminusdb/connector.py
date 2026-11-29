@@ -49,7 +49,7 @@ class TerminusDB(Connector):
         self._call(
             "POST",
             f"db/{terminusdb._db_path(db)}",
-            body={"label": db, "comment": "db-fork benchmark"},
+            body={"label": db, "comment": "BranchBench benchmark"},
         )
         return DatabaseHandle(db, terminusdb.MAIN_BRANCH)
 

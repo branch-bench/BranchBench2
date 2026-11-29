@@ -207,6 +207,15 @@ These guardrails catch mistakes; they are not a security boundary. For an
 agent you don't trust, also connect with a database role that can only do
 what the agent should.
 
+**Agents that run their own code** (code-act style, where the model writes
+Python that calls the tools) need a sandbox, which comes with the agent's
+own runtime. The guardrails hold only if the tools are that sandbox's one
+way to the database: run the tool server (the MCP server, or your process
+holding `AgentTools`) outside the sandbox, and give the sandbox none of the
+database's connection settings, no network route to its port (the local
+servers listen on `127.0.0.1`, mostly without a password), none of its data
+files, and no Docker socket.
+
 ## From Python
 
 ```python
@@ -249,7 +258,7 @@ uv run python -m dblib.mcp_server --backend dolt --db mydb
 **Connecting a client.** In Claude Code:
 
 ```bash
-claude mcp add branchdb -- uv run --directory /path/to/db-fork \
+claude mcp add branchdb -- uv run --directory /path/to/BranchBench2 \
     python -m dblib.mcp_server --backend dolt_mysql --db mydb
 ```
 

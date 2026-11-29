@@ -100,6 +100,74 @@ wheels = [
 ]
 
 [[package]]
+name = "branchbench"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "aiomysql" },
+    { name = "bauplan" },
+    { name = "duckdb" },
+    { name = "faker" },
+    { name = "protobuf" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "psycopg-pool" },
+    { name = "psycopg2-binary" },
+    { name = "pyarrow" },
+    { name = "pymysql" },
+    { name = "requests" },
+    { name = "sqlglot" },
+    { name = "tqdm" },
+]
+
+[package.optional-dependencies]
+chronos = [
+    { name = "chronos-core" },
+]
+mcp = [
+    { name = "mcp" },
+]
+plotting = [
+    { name = "matplotlib" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pandas" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiomysql" },
+    { name = "bauplan", specifier = ">=0.3.4" },
+    { name = "chronos-core", marker = "extra == 'chronos'", git = "https://github.com/mitdbg/chronos?subdirectory=packages%2Fchronos-core&rev=607418d4d06ba1a67be0e9e5a7617132f265a87c" },
+    { name = "duckdb", specifier = ">=1.5.6,<2" },
+    { name = "faker", specifier = ">=37,<38" },
+    { name = "matplotlib", marker = "extra == 'plotting'" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.20,<2" },
+    { name = "numpy", marker = "extra == 'plotting'" },
+    { name = "pandas", marker = "extra == 'plotting'", specifier = ">=2.3,<3" },
+    { name = "protobuf", specifier = ">=6.31.1,<7" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.0" },
+    { name = "psycopg-pool" },
+    { name = "psycopg2-binary" },
+    { name = "pyarrow", specifier = ">=22,<23" },
+    { name = "pymysql" },
+    { name = "requests" },
+    { name = "scipy", marker = "extra == 'plotting'" },
+    { name = "sqlglot", specifier = ">=30.22.0" },
+    { name = "tqdm" },
+]
+provides-extras = ["plotting", "chronos", "mcp"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest" }]
+
+[[package]]
 name = "certifi"
 version = "2026.10.23"
 source = { registry = "https://pypi.org/simple" }
@@ -635,74 +703,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/a9/95/a3dbbb5028f35eafb
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e7/05/c19819d5e3d95294a6f5947fb9b9629efb316b96de511b418c53d245aae6/cycler-0.12.1-py3-none-any.whl", hash = "sha256:85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30", size = 8321, upload-time = "2023-10-07T05:32:16.783Z" },
 ]
-
-[[package]]
-name = "db-fork"
-version = "0.2.0"
-source = { editable = "." }
-dependencies = [
-    { name = "aiomysql" },
-    { name = "bauplan" },
-    { name = "duckdb" },
-    { name = "faker" },
-    { name = "protobuf" },
-    { name = "psycopg", extra = ["binary"] },
-    { name = "psycopg-pool" },
-    { name = "psycopg2-binary" },
-    { name = "pyarrow" },
-    { name = "pymysql" },
-    { name = "requests" },
-    { name = "sqlglot" },
-    { name = "tqdm" },
-]
-
-[package.optional-dependencies]
-chronos = [
-    { name = "chronos-core" },
-]
-mcp = [
-    { name = "mcp" },
-]
-plotting = [
-    { name = "matplotlib" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "pandas" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiomysql" },
-    { name = "bauplan", specifier = ">=0.3.4" },
-    { name = "chronos-core", marker = "extra == 'chronos'", git = "https://github.com/mitdbg/chronos?subdirectory=packages%2Fchronos-core&rev=607418d4d06ba1a67be0e9e5a7617132f265a87c" },
-    { name = "duckdb", specifier = ">=1.5.6,<2" },
-    { name = "faker", specifier = ">=37,<38" },
-    { name = "matplotlib", marker = "extra == 'plotting'" },
-    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.20,<2" },
-    { name = "numpy", marker = "extra == 'plotting'" },
-    { name = "pandas", marker = "extra == 'plotting'", specifier = ">=2.3,<3" },
-    { name = "protobuf", specifier = ">=6.31.1,<7" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.0" },
-    { name = "psycopg-pool" },
-    { name = "psycopg2-binary" },
-    { name = "pyarrow", specifier = ">=22,<23" },
-    { name = "pymysql" },
-    { name = "requests" },
-    { name = "scipy", marker = "extra == 'plotting'" },
-    { name = "sqlglot", specifier = ">=30.22.0" },
-    { name = "tqdm" },
-]
-provides-extras = ["plotting", "chronos", "mcp"]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
 
 [[package]]
 name = "duckdb"

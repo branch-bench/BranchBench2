@@ -26,7 +26,7 @@ def test_terminusdb_connector_provisions_and_opens_the_legacy_suite(tmp_path) ->
     client.call.assert_called_once_with(
         "POST",
         f"db/{terminusdb.TERMINUSDB_TEAM}/bb_test",
-        body={"label": "bb_test", "comment": "db-fork benchmark"},
+        body={"label": "bb_test", "comment": "BranchBench benchmark"},
     )
     client.close.assert_called_once_with()
     init.assert_called_once_with(request.result_collector, "bb_test", "main", True)

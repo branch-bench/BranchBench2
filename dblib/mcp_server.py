@@ -7,7 +7,7 @@ serves the tools of dblib/agent_tools.py over stdio, so an MCP client
 (Claude Code, Claude Desktop, ...) can branch, query, diff and merge. For
 Claude Code:
 
-    claude mcp add branchdb -- uv run --directory /path/to/db-fork \\
+    claude mcp add branchdb -- uv run --directory /path/to/BranchBench2 \\
         python -m dblib.mcp_server --backend dolt --db mydb
 
 Connection settings come from the process environment, as for every

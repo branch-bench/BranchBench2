@@ -104,7 +104,7 @@ LOAD_BATCH = int(os.environ.get("TERMINUSDB_LOAD_BATCH", "5000"))
 REUSE_LOAD = os.environ.get("TERMINUSDB_REUSE_LOAD", "") not in ("", "0")
 TIMEOUT_SEC = float(os.environ.get("TERMINUSDB_TIMEOUT_SEC", "0")) or None
 
-AUTHOR = "db-fork-bench"
+AUTHOR = "branchbench"
 REBASE_ATTEMPTS = 4
 
 
@@ -1317,7 +1317,7 @@ def setup_database(db_name: str, sql_dump_path: Optional[str] = None) -> None:
             return
         drop_database(db_name, force=True)
         client.call("POST", f"db/{_db_path(db_name)}",
-                    body={"label": db_name, "comment": "db-fork benchmark"})
+                    body={"label": db_name, "comment": "BranchBench benchmark"})
         if sql_dump_path:
             counts = load_dump(client, db_name, sql_dump_path)
             print(f"TerminusDB: loaded {sum(counts.values())} rows into {len(counts)} tables")
