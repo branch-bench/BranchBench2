@@ -12,13 +12,16 @@ if command -v seekdb >/dev/null 2>&1 \
     exit 0
 fi
 
-if [ -n "${SEEKDB_ARCHIVE_URL:-}" ]; then
+if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
+    archive="seekdb-binary-1.4.1.0-linux-x86_64-glibc2.28-20261125T071705Z-sdbab58f3d233bc.tar.gz"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fsSL -o "$tmp/$archive" "https://github.com/oceanbase/seekdb/releases/download/v1.4.1/$archive"
+    # bin/seekdb loads libaio from lib/seekdb beside it, so unpack the whole archive.
     mkdir -p "$HOME/seekdb"
-    curl -fsSL "$SEEKDB_ARCHIVE_URL" | tar -xz -C "$HOME/seekdb"
-    if [ -x "$HOME/seekdb/bin/seekdb" ] || [ -x "$HOME/seekdb/build/debug/src/observer/seekdb" ]; then
-        exit 0
-    fi
+    tar -xzf "$tmp/$archive" -C "$HOME/seekdb"
+    exit 0
 fi
 
-echo "SeekDB binary not found in ~/seekdb or PATH; use --ami-id with prebaked ~/seekdb or set SEEKDB_ARCHIVE_URL" >&2
+echo "SeekDB is not installed in ~/seekdb or on PATH, and this script downloads it only on Linux x86_64" >&2
 exit 1
