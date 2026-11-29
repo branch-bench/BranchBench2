@@ -69,6 +69,10 @@ env:
 jobs:
   # No AWS access. Every later job needs a plan from main of this repository.
   # A push is planned only when it is the merge of a pull request into main.
+  # The later jobs run only when start_workers is true: the plan holds a system,
+  # and BENCHMARK_ROLE_ARN and WORKER_INSTANCE_PROFILE are both set. Without
+  # one of them the plan still runs, no job reaches AWS, and the run summary
+  # says that no worker started.
   plan:
     if: github.repository == 'branch-bench/BranchBench2' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -78,6 +82,7 @@ jobs:
       pull-requests: read
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      start_workers: ${{ steps.plan.outputs.start_workers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,6 +93,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          BENCHMARK_ROLE_ARN: ${{ vars.BENCHMARK_ROLE_ARN }}
           BEFORE: ${{ github.event.before }}
           SYSTEMS: ${{ inputs.systems }}
           PHASE: ${{ inputs.phase }}
@@ -105,7 +111,7 @@ jobs:
 
   launch:
     needs: plan
-    if: needs.plan.outputs.jobs != '[]'
+    if: needs.plan.outputs.start_workers == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -136,7 +142,7 @@ jobs:
   # EC2 query. It fails only when its last query failed.
   observe-1:
     needs: [plan, launch]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.start_workers == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
@@ -160,7 +166,7 @@ jobs:
 
   observe-2:
     needs: [plan, launch, observe-1]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.start_workers == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
@@ -185,7 +191,7 @@ jobs:
   # Runs after success, failure and cancellation. It publishes complete uploads.
   finish:
     needs: [plan, launch, observe-1, observe-2]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.start_workers == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

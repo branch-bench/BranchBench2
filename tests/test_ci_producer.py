@@ -253,6 +253,72 @@ def test_the_phase_defaults_are_those_of_the_entry_point() -> None:
     assert set(producer.DEADLINE_MIN) == set(producer.HARDWARE) == set(measure.PHASES) == set(producer.PHASES)
 
 
+# --- a plan without the AWS configuration -------------------------------------
+
+BOTH_VARIABLES = {"BENCHMARK_ROLE_ARN": "arn:aws:iam::123456789012:role/bb-benchmark", "WORKER_INSTANCE_PROFILE": "bb-worker"}
+MANUAL_PLAN = ["plan", "--event", "workflow_dispatch", "--systems", "dolt", "--phase", "prod", "--lane", "micro",
+               "--scales", "1,2", "--macro-mode", "auto"]
+
+
+def run_plan(argv: list[str], variables: dict[str, str], summary: Path, monkeypatch: pytest.MonkeyPatch,
+             capsys: pytest.CaptureFixture) -> tuple[dict[str, str], str]:
+    """Run the plan command as the plan job does. Return its step outputs and its log."""
+    for name in producer.AWS_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {"GITHUB_STEP_SUMMARY": str(summary), **variables}.items():
+        monkeypatch.setenv(name, value)
+    assert producer.main(argv) == 0
+    captured = capsys.readouterr()
+    return dict(line.split("=", 1) for line in captured.out.splitlines()), captured.err
+
+
+@pytest.mark.parametrize("variables", [
+    {},
+    {"BENCHMARK_ROLE_ARN": BOTH_VARIABLES["BENCHMARK_ROLE_ARN"]},
+    {"WORKER_INSTANCE_PROFILE": "bb-worker"},
+    {"BENCHMARK_ROLE_ARN": "", "WORKER_INSTANCE_PROFILE": "bb-worker"},      # GitHub passes an unset variable as empty
+])
+def test_a_plan_without_an_aws_variable_starts_no_worker_and_names_the_manual_procedure(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, variables: dict) -> None:
+    summary = tmp_path / "summary.md"
+    output, log = run_plan(MANUAL_PLAN, variables, summary, monkeypatch, capsys)
+
+    # The plan is whole. Only the gate of the AWS jobs is closed.
+    assert producer.load_plan(output["jobs"]) == [
+        producer.Job(system="dolt", phase="prod", lane="micro", hardware_profile="prod", scales=(1, 2))]
+    assert output["start_workers"] == "false"
+    unset = [name for name in producer.AWS_VARIABLES if not variables.get(name)]
+    page = summary.read_text()
+    assert page.startswith("### No EC2 worker launched\n")
+    assert [name for name in producer.AWS_VARIABLES if f"`{name}`" in page] == unset
+    assert "started no EC2 worker and measured nothing" in page and "no automatic Mac fallback" in page
+    # The manual procedure is the private one of the maintainers. The summary repeats no part of the plan.
+    assert ("(https://github.com/branch-bench/BranchBench2-Leaderboard/blob/main/DEPLOYMENT.md"
+            "#manual-mac-submission-while-lab-iam-is-pending)") in page
+    assert "`uv run --frozen python -m leaderboard.submit alpha --dry-run`" in page and "`prod`" in page
+    assert "dolt" not in page and "measure.py" not in page
+    assert f"::warning::No EC2 worker starts, because {', '.join(unset)} is not set." in log
+
+
+def test_a_plan_with_both_aws_variables_starts_workers_and_writes_no_notice(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    summary = tmp_path / "summary.md"
+    output, log = run_plan(MANUAL_PLAN, BOTH_VARIABLES, summary, monkeypatch, capsys)
+    assert output["start_workers"] == "true" and len(producer.load_plan(output["jobs"])) == 1
+    assert not summary.exists() and "::warning::" not in log
+
+
+@pytest.mark.parametrize("variables", [{}, BOTH_VARIABLES])
+def test_an_empty_plan_starts_no_worker_and_reports_no_missing_variable(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, variables: dict) -> None:
+    monkeypatch.setattr(producer, "changed_paths", lambda before, after, root: ["README.md", "scripts/ci/producer.py"])
+    summary = tmp_path / "summary.md"
+    push = ["plan", "--event", "push", "--before", "b" * 40, "--after", SHA]
+    output, log = run_plan(push, variables, summary, monkeypatch, capsys)
+    assert output == {"jobs": "[]", "start_workers": "false"}
+    assert not summary.exists() and "::warning::" not in log
+
+
 # --- launch -----------------------------------------------------------------
 
 
@@ -419,6 +485,29 @@ def test_cleanup_terminates_only_the_workers_of_this_stack_and_owner() -> None:
 # --- workflow ---------------------------------------------------------------
 
 
+def workflow_jobs() -> dict[str, str]:
+    """The text of each job of the workflow, by job name and in file order."""
+    workflow = (ROOT / ".github" / "workflows" / "run-benchmarks.yml").read_text()
+    return dict(re.findall(r"\n  ([a-z0-9-]+):\n(.*?)(?=\n  [a-z0-9-]+:\n|\Z)", workflow.split("\njobs:", 1)[1], re.S))
+
+
+def test_only_the_plan_job_runs_without_the_aws_variables() -> None:
+    jobs = workflow_jobs()
+    plan = jobs.pop("plan")
+    # The plan job decides. It reads both variables, assumes no role and has no token for AWS.
+    assert "      start_workers: ${{ steps.plan.outputs.start_workers }}\n" in plan
+    assert "          BENCHMARK_ROLE_ARN: ${{ vars.BENCHMARK_ROLE_ARN }}\n" in plan
+    assert "\n  WORKER_INSTANCE_PROFILE: ${{ vars.WORKER_INSTANCE_PROFILE }}\n" in (
+        ROOT / ".github" / "workflows" / "run-benchmarks.yml").read_text()
+    assert "configure-aws-credentials" not in plan and "id-token" not in plan and "needs:" not in plan
+    # Every other job reaches AWS, and each one runs only when the plan opened the gate.
+    assert list(jobs) == ["launch", "observe-1", "observe-2", "finish"]
+    for name, job in jobs.items():
+        condition = re.search(r"\n    if: (.*)\n", job).group(1)
+        assert "needs.plan.outputs.start_workers == 'true'" in condition and "||" not in condition, name
+        assert "configure-aws-credentials" in job, name
+
+
 def test_the_one_workflow_runs_on_trusted_main_with_short_lived_credentials() -> None:
     workflows = sorted(path.name for path in (ROOT / ".github" / "workflows").iterdir())
     assert workflows == ["run-benchmarks.yml"]
@@ -450,9 +539,9 @@ def test_the_one_workflow_runs_on_trusted_main_with_short_lived_credentials() ->
 def test_only_a_cancelled_run_or_two_normal_observations_terminate_workers(
         observe_1: str, observe_2: str, cancelled_in_finish: bool, terminates: bool) -> None:
     workflow = (ROOT / ".github" / "workflows" / "run-benchmarks.yml").read_text()
-    jobs = dict(re.findall(r"\n  ([a-z0-9-]+):\n(.*?)(?=\n  [a-z0-9-]+:\n|\Z)", workflow.split("\njobs:", 1)[1], re.S))
+    jobs = workflow_jobs()
     assert list(jobs) == ["plan", "launch", "observe-1", "observe-2", "finish"]
-    planned = "needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]'"
+    planned = "needs.plan.result == 'success' && needs.plan.outputs.start_workers == 'true'"
 
     # Each observer waits 330 minutes inside a longer job. It runs after a failed job, not after a cancellation.
     for name, needs in (("observe-1", "[plan, launch]"), ("observe-2", "[plan, launch, observe-1]")):

@@ -11,6 +11,11 @@
 State lives only in EC2 tags and in the results bucket, so each subcommand can
 run in its own job. The code needs the standard library and the AWS CLI only.
 
+plan also prints start_workers=<true|false>. It is false when the plan is empty,
+and when an Actions variable that the AWS jobs need is not set. The workflow
+then runs no AWS job. For an unset variable, the run summary says that no
+worker started and names the manual procedure of the maintainers.
+
 Bucket layout:
 
     runs/<run-id>/<attempt>/<system>/<system>/{macro,verbs}/<day>/<record>.json
@@ -52,6 +57,12 @@ SYSTEM_KEY_RE = re.compile(r"[a-z][a-z0-9_]*")
 REVIEWED_FIELDS = frozenset({"phase", "lane", "scales", "hardware_profile"})
 # A manual run can also set these.
 MANUAL_FIELDS = REVIEWED_FIELDS | {"verbs", "axes", "macro_mode"}
+# The Actions variables without which no hosted job can start a worker.
+AWS_VARIABLES = ("BENCHMARK_ROLE_ARN", "WORKER_INSTANCE_PROFILE")
+# The procedure that maintainers follow while those variables are not set. It
+# is in the private leaderboard repository.
+MANUAL_PROCEDURE = ("https://github.com/branch-bench/BranchBench2-Leaderboard/blob/main/DEPLOYMENT.md"
+                    "#manual-mac-submission-while-lab-iam-is-pending")
 
 Aws = Callable[..., Any]
 
@@ -325,6 +336,26 @@ def associated_pulls(repository: str, sha: str) -> list[dict[str, Any]]:
     return json.loads(result.stdout)
 
 
+def unset_aws_variables(env: Mapping[str, str]) -> list[str]:
+    """The AWS variables that the operator has not set."""
+    return [name for name in AWS_VARIABLES if not env.get(name, "").strip()]
+
+
+def no_worker_summary(unset: Sequence[str]) -> str:
+    """The run summary of a plan that starts no worker: the reason, and where the manual procedure is."""
+    return "\n".join([
+        "### No EC2 worker launched",
+        "",
+        f"Not set as an Actions variable: {', '.join(f'`{name}`' for name in unset)}. This run therefore started no "
+        "EC2 worker and measured nothing. There is no automatic Mac fallback, and nothing else runs this plan.",
+        "",
+        f"When they are ready, maintainers can use the [manual Mac procedure]({MANUAL_PROCEDURE}) in `DEPLOYMENT.md` "
+        "of the private leaderboard repository. Preview it there with "
+        "`uv run --frozen python -m leaderboard.submit alpha --dry-run`, or with `prod` in place of `alpha`.",
+        "",
+    ])
+
+
 def load_plan(text: str) -> list[Job]:
     return [Job(**{name: tuple(value) if isinstance(value, list) else value for name, value in raw.items()})
             for raw in json.loads(text)]
@@ -545,7 +576,8 @@ def cleanup(aws: Aws, run: Run) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    plan_parser = commands.add_parser("plan", help="print jobs=<JSON list> for $GITHUB_OUTPUT")
+    plan_parser = commands.add_parser("plan", help="print jobs=<JSON list> and start_workers=<true|false> "
+                                                   "for $GITHUB_OUTPUT")
     plan_parser.add_argument("--event", required=True, choices=("push", "workflow_dispatch"))
     plan_parser.add_argument("--before", default="", help="push: the commit that main pointed to before")
     plan_parser.add_argument("--after", default="", help="push: the pushed commit")
@@ -567,7 +599,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             for job in jobs:
                 log(f"{job.system}: measure.py {shlex.join(measure_args(job))} on {HARDWARE[job.hardware_profile]}")
             log(f"{len(jobs)} system(s) to measure")
+            unset = unset_aws_variables(os.environ) if jobs else []
+            if unset:
+                log(f"::warning::No EC2 worker starts, because {', '.join(unset)} is not set. There is no automatic "
+                    "fallback. The run summary names the manual procedure.")
+                # GitHub sets this variable in every job. A run of this command elsewhere has no summary page.
+                if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a", encoding="utf-8") as page:
+                        page.write(no_worker_summary(unset))
             print(f"jobs={json.dumps([asdict(job) for job in jobs])}")
+            print(f"start_workers={'true' if jobs and not unset else 'false'}")
             return 0
         run = Run.from_env(os.environ)
         if args.command == "wait":

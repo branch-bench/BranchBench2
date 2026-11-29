@@ -24,6 +24,21 @@ These changes start no worker:
 
 The workflow always measures the commit that GitHub reports for the event (`github.sha`). It never checks out a pull request head or a ref from an input.
 
+## Runs without the AWS variables
+
+Every job after `plan` needs `BENCHMARK_ROLE_ARN` and `WORKER_INSTANCE_PROFILE`. While one of them is not set:
+
+- The `plan` job still runs. It checks the request and logs the systems and settings.
+- No other job runs. The workflow makes no AWS call and starts no worker.
+- The run summary says that no EC2 worker launched. It links the manual procedure of the maintainers, which is in `DEPLOYMENT.md` of the private leaderboard repository.
+
+Nothing else runs the plan. There is no automatic fallback to a Mac or to another host.
+
+After both variables are set and the role works:
+
+- A new eligible merge starts its workers automatically. It follows the jobs below, with the same rerun and cancellation rules.
+- An earlier run that started no worker stays as it is. Nothing replays its plan. To measure those systems, a maintainer names them in **Run workflow**.
+
 ## Request file
 
 A system package can hold `dblib/systems/<system>/benchmark.json`. Maintainers review it in the pull request.
@@ -57,7 +72,7 @@ Each worker is a fresh Ubuntu 24.04 x86_64 VM for one system. The data disk is X
 
 ## Jobs
 
-1. `plan` chooses the systems and settings. It has no AWS access.
+1. `plan` chooses the systems and settings. It has no AWS access. Its output `start_workers` is `true` when the plan holds a system and both AWS variables are set. The later jobs run only then.
 2. `launch` starts one worker per system.
 3. `observe-1` and `observe-2` wait until no worker is alive. A hosted job can run for 360 minutes and a prod worker can live for 645 minutes, so two jobs of at most 330 minutes each do the waiting. An observer repeats a failed EC2 query after one minute. It fails only when its last query failed.
 4. `finish` writes one completed marker per complete upload. It also runs after a failure and after a cancellation. Its last step terminates the workers that still exist, in two cases only: the run was cancelled, or both observers ended normally.
@@ -98,6 +113,33 @@ One request costs at most one VM per system for the longest life above: a `t3a.x
 
 The step deadlines can add up to more than the total deadline. A request that reaches the total deadline is interrupted and publishes nothing. Split such a request by `lane` or `scales`, so that each part fits.
 
+## Microbench smoke run
+
+`measure.py --phase alpha --lane micro --smoke` checks that a system runs every branch operation once. It is opt-in. The workflow has no input for it and no phase selects it, so only a caller that passes the flag gets it.
+
+| | Smoke run | Alpha default | Prod default |
+| --- | --- | --- | --- |
+| Data size | W=1 | W=1 | W=1, 2, 4, 8 |
+| Conditions | The scale point of each verb, 8 points | The scale point of each verb, 8 points | Every axis at W=1, the scale axes at W=2, 4, 8 |
+| Timed calls per point | 1 | 10 | 10 |
+| Warm-up calls per point | 0 | 3 | 3 |
+| Rows per change (`rows`, `written`, `upstream`, `distance`) | 1 | 100 | 100 |
+| Rows per history commit | 1 | 10 | 10 |
+| Follow-up rows after a branch or a commit | 1 | 1000 | 1000 |
+| Probes of the control point | 1 | 3 | 3 |
+| Agent workflows | None | Mini preset, simulation | Full preset, both modes |
+
+The data load is the same in all three: the whole CH-benCHmark warehouse at the data size. The step deadline is also the same, 180 minutes.
+
+The smoke record is a `verbs-1` record with the fields of every verbs record. It reports its own sampling and state:
+
+- `reps` is 1, `warmup` is 0, `axes` is `["scale"]`, and `base` holds one row for each row count. The record does not report the 100-row base.
+- `stats.points` holds `control` first and then one point per verb. Each verb point reports one timed call: its latency, or the status `unsupported`, `failed` or `crashed`.
+- The control point is not a verb call. It writes the follow-up row on a fresh branch and reads the storage. It has no latency.
+- The preparation is not timed. `stats.setup` reports the data load, and `prep_sec` of each point reports the untimed writes of that point.
+
+`--smoke` fixes the workload. `measure.py` refuses it with `--scales`, `--axes`, `--verbs` or `--macro-mode`, with phase `prod`, and with a lane other than `micro`.
+
 ## Bucket layout
 
 ```text
@@ -135,9 +177,11 @@ The `suite` field of each record (`macro-1`, `verbs-1`, set in `measure.py`) is 
 - A change to shared engine or harness code starts no worker. If the change alters what a measurement means, the same pull request must bump the suite. A maintainer then reruns the reference systems with **Run workflow**. Records of the old suite stay in the bucket and are not compared with the new ones.
 - A shared change that does not alter the meaning of a measurement needs no rerun.
 
+A smoke record has the suite `verbs-1` but a smaller state and one call per point. It is not comparable with a record of 10 timed calls. Its `reps`, `warmup` and `base` fields tell the two apart.
+
 ## Operator configuration
 
-Set these Actions variables on the repository. The workflow uses no secret.
+Set these Actions variables on the repository. The workflow uses no secret. Without `BENCHMARK_ROLE_ARN` or `WORKER_INSTANCE_PROFILE` a run plans and starts no worker: see [Runs without the AWS variables](#runs-without-the-aws-variables).
 
 | Variable | Value |
 | --- | --- |
@@ -179,7 +223,7 @@ Each worker, volume and network interface carries the tags `project`, `billing-t
 ## Tests
 
 ```bash
-uv run --frozen python -m pytest tests/test_ci_producer.py
+uv run --frozen python -m pytest tests/test_ci_producer.py tests/test_ci_measure.py
 ```
 
-The tests replace the AWS CLI with an in-memory fake. They make no AWS call.
+The producer tests replace the AWS CLI with an in-memory fake. They make no AWS call. The `measure.py` tests run the engine on an in-memory fake backend. They start no database server.
