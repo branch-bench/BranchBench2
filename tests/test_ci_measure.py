@@ -15,6 +15,7 @@ from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
+import pyarrow.parquet as pq
 import pytest
 
 from dblib import connector as engine_connector
@@ -23,7 +24,8 @@ from dblib.connector import Connector, DatabaseHandle
 from macrobench import task_pb2 as mtp
 from macrobench.datagen.ch import CHScale
 from macrobench.scenarios import SCENARIOS
-from microbench.verbs import driver
+from microbench.verbs import driver, ops
+from microbench.verbs.grid import BASE
 from tests.fake_backend import FakeSuite
 from tests.test_runners import shared_target
 from tests.test_scenarios import CONFIGS
@@ -48,6 +50,10 @@ VERBS_KEYS = PROVENANCE_KEYS | {
     "machine", "date", "started", "version", "native_only", "exit_code", "timed_out", "cleanup", "server",
     "storage_scope", "stats"}
 SCALE_POINTS = [f"{verb}:scale=1" for verb in ("branch", "commit", "delete", "diff", "merge", "rebase", "reset", "revert")]
+# The paper's base point, and the one-row state of a smoke run. Written out, so a change to either is seen here.
+PAPER_BASE = {"scale": 1, "rows": 100, "age": 0, "live": 1, "commits": 1, "written": 100, "parallel": 1,
+              "upstream": 100, "conflict": 0.0, "distance": 100}
+SMOKE_BASE = PAPER_BASE | {"rows": 1, "written": 1, "upstream": 1, "distance": 1}
 
 
 class FakeConnector(Connector):
@@ -94,6 +100,7 @@ class Host:
         self.board = tmp_path / "board"
         self.scripts = []      # (step, DBFORK_NATIVE_ONLY that the script saw)
         self.helpers = []      # (action, database, DBFORK_NATIVE_ONLY that the helper saw), in launch order
+        self.argv = []         # the arguments of each helper, in launch order
         self.scripted = {}     # action -> what a helper of that action does; None lets the real helper run
         self.failing_scripts = set()
         self.port_open = False
@@ -130,6 +137,7 @@ class Host:
         action = args[0]
         database = args[args.index("--database") + 1] if "--database" in args else None
         self.helpers.append((action, database, env.get("DBFORK_NATIVE_ONLY")))
+        self.argv.append(list(args))
         if action in self.scripted and (result := self.scripted[action](database)) is not None:
             return result
         if action == "micro":
@@ -171,6 +179,20 @@ def host(tmp_path, monkeypatch):
     return Host(tmp_path, monkeypatch)
 
 
+@pytest.fixture
+def written(monkeypatch):
+    """The row count of each untimed update that the verb grid issues, in the order of the run."""
+    sizes = []
+    update_rows = ops.update_rows
+
+    def recorded(suite, ref, start, n, *rest, **more):
+        sizes.append(n)
+        update_rows(suite, ref, start, n, *rest, **more)
+
+    monkeypatch.setattr(ops, "update_rows", recorded)
+    return sizes
+
+
 def keys_of(value):
     """Every object key anywhere in a JSON value."""
     if isinstance(value, dict):
@@ -195,6 +217,17 @@ def test_phase_selects_the_workload_and_an_argument_replaces_one_default():
     assert (chosen.scales, chosen.verbs, chosen.axes, chosen.macro_mode) == ([1, 2], ["branch", "merge"], [], "both")
     widened = parse("--phase", "alpha", "--macro-mode", "both", "--axes", "rows,branch:live")
     assert (widened.scales, widened.axes, widened.macro_mode) == ([1], ["rows", "branch:live"], "both")
+    # The smoke run is opt-in. Without --smoke, each phase samples as the paper does.
+    assert (alpha.smoke, prod.smoke, chosen.smoke, widened.smoke) == (False,) * 4
+    assert (measure.MICRO_REPS, measure.MICRO_WARMUP, BASE) == (10, 3, PAPER_BASE)
+
+
+def test_smoke_is_one_condition_of_each_verb_at_w1():
+    smoke = parse("--phase", "alpha", "--lane", "micro", "--smoke")
+
+    assert (smoke.smoke, smoke.scales, smoke.axes, smoke.verbs) == (True, [1], ["scale"], [])
+    assert [point.id for point in measure.points_for_run(1, smoke.verbs, smoke.axes)] == SCALE_POINTS
+    assert (measure.SMOKE_REPS, measure.SMOKE_WARMUP, measure.SMOKE_BASE) == (1, 0, SMOKE_BASE)
 
 
 def test_phase_scales_follow_the_selected_axes():
@@ -219,6 +252,14 @@ def test_phase_scales_follow_the_selected_axes():
     (["--phase", "prod", "--axes", "rows", "--scales", "1,2"], "W=2 selects no grid point"),
     # branch has no rows axis, so no size has a point.
     (["--phase", "prod", "--verbs", "branch", "--axes", "rows"], "W=1,2,4,8 selects no grid point"),
+    # The smoke run is the alpha Microbench check and nothing else. It has no agent workflow and no selector.
+    (["--phase", "alpha", "--smoke"], "--smoke fixes the workload"),
+    (["--phase", "alpha", "--lane", "macro", "--smoke"], "--smoke fixes the workload"),
+    (["--phase", "prod", "--lane", "micro", "--smoke"], "--smoke fixes the workload"),
+    (["--phase", "alpha", "--lane", "micro", "--smoke", "--scales", "1"], "--smoke fixes the workload"),
+    (["--phase", "alpha", "--lane", "micro", "--smoke", "--axes", "scale"], "--smoke fixes the workload"),
+    (["--phase", "alpha", "--lane", "micro", "--smoke", "--verbs", "branch"], "--smoke fixes the workload"),
+    (["--phase", "alpha", "--lane", "micro", "--smoke", "--macro-mode", "simulation"], "--smoke fixes the workload"),
 ])
 def test_invalid_request_exits_2_before_anything_runs(argv, message, capsys):
     with pytest.raises(SystemExit) as stopped:
@@ -467,7 +508,7 @@ def test_sources_that_change_during_a_campaign_fail_it_after_the_records_exist(h
     assert host.attempts()["rl_env"]["source"]["changed_during_run"] is True
 
 
-def test_verbs_record_holds_the_engine_stats_of_the_selected_grid(host):
+def test_verbs_record_holds_the_engine_stats_of_the_selected_grid(host, written):
     measure.run_verbs(host.run("alpha"), 1, [], ["scale"])
 
     [(name, record)] = host.records("verbs").items()
@@ -482,17 +523,66 @@ def test_verbs_record_holds_the_engine_stats_of_the_selected_grid(host):
         "server": {"started_here": True, "stop": "stopped"}, "storage_scope": "database",
         "source": {"commit": COMMIT, "dirty": False, "changed_during_run": False}, "engine": {}, "python": "",
         "platform": "", "environment": {}, "execution_profile": "economic_single_vm"}
-    assert record["cleanup"]["status"] == "verified" and record["base"]["rows"] == 100
+    assert record["cleanup"]["status"] == "verified" and record["base"] == PAPER_BASE
     assert record["started"].startswith(record["date"])
     # The stats are the engine's own: its status, sampling, and one entry per measured point.
     assert (stats["status"], stats["scale"], stats["reps"], stats["warmup"]) == ("completed", 1, 10, 3)
+    assert (stats["base"], stats["follow_up_rows"]) == (PAPER_BASE, 1000)
     points = {point["id"]: point for point in stats["points"]}
     assert set(points) == {"control", *SCALE_POINTS}
     assert points["branch:scale=1"]["status"] == "ok" and points["branch:scale=1"]["latency"]["n"] == 10
-    assert len(points["branch:scale=1"]["reps"]) == 10
+    assert len(points["branch:scale=1"]["reps"]) == 10 and points["branch:scale=1"]["params"] == PAPER_BASE
+    assert len(points["control"]["reps"]) == 3
+    # The untimed writes keep the paper's sizes: 100 rows per change and 10 rows per history commit.
+    assert {100, 10} <= set(written) and 1 not in written
+    [micro] = [argv for argv in host.argv if argv[0] == "micro"]
+    assert micro[5:-2] == ["--scale", "1", "--reps", "10", "--warmup", "3", "--axes", "scale"]
     # The fake backend has no merge. The point says so; it is not dropped and not guessed.
     assert points["merge:scale=1"]["status"] == "unsupported" and "latency" not in points["merge:scale=1"]
     assert [step for step, _ in host.scripts] == ["install", "start", "check", "stop"]
+    assert [action for action, _, _ in host.helpers] == ["version", "micro", "cleanup"]
+    assert host.connector.databases == set()
+
+
+def test_smoke_record_holds_one_timed_call_of_each_verb_on_one_row_state(host, written):
+    measure.run_verbs(host.run("alpha"), 1, [], ["scale"], smoke=True)
+
+    [record] = host.records("verbs").values()
+    stats = record.pop("stats")
+    # The record has the fields of every verbs record. It states its own sampling and state, not the paper's.
+    assert set(record) | {"stats"} == VERBS_KEYS
+    assert {key: record[key] for key in ("suite", "phase", "scale", "axes", "reps", "warmup", "base", "exit_code")} == {
+        "suite": "verbs-1", "phase": "alpha", "scale": 1, "axes": ["scale"], "reps": 1, "warmup": 0,
+        "base": SMOKE_BASE, "exit_code": 0}
+    assert record["expected_points"] == SCALE_POINTS and len(record["verbs"]) == 8
+    assert (stats["status"], stats["reps"], stats["warmup"], stats["base"], stats["follow_up_rows"]) == (
+        "completed", 1, 0, SMOKE_BASE, 1)
+    points = {point["id"]: point for point in stats["points"]}
+    assert list(points) == ["control", *SCALE_POINTS]
+    # One timed call per verb and no warm-up. The fake backend has no merge, rebase and revert.
+    for point_id in SCALE_POINTS:
+        point = points[point_id]
+        assert point["params"] == SMOKE_BASE
+        if point["verb"] in ("merge", "rebase", "revert"):
+            assert point["status"] == "unsupported" and point["reps"] == []
+        else:
+            assert point["status"] == "ok" and point["failed"] == 0 and point["latency"]["n"] == 1
+            assert [rep["timed"] for rep in point["reps"]] == [True] and point["reps"][0]["status"] == "OK"
+    # The engine's trace holds one row per timed call: one call of each verb, and none for the control.
+    trace = pq.read_table(host.system.state_dir / "verbs" / record["run_id"] / "micro_verbs_fake_db_w1.parquet")
+    assert trace.column("label").to_pylist() == SCALE_POINTS
+    # The control is its own point: one probe of the follow-up row, with no verb call and no latency.
+    control = points["control"]
+    assert (control["verb"], control["params"], control["latency"], control["deferred"]["n"]) == (
+        "control", SMOKE_BASE, {}, 1)
+    assert len(control["reps"]) == 1 and "latency" not in control["reps"][0]
+    # The preparation is reported apart from the calls: the data load, and the untimed writes of each point.
+    assert stats["setup"]["base_commit"] == "OK" and all("prep_sec" in point for point in points.values())
+    # Every untimed write of the run is one row: the changes of each verb, the history commits before a
+    # delete and a revert, and the follow-up writes. The data load is the whole warehouse, as in every run.
+    assert written and set(written) == {1}
+    [micro] = [argv for argv in host.argv if argv[0] == "micro"]
+    assert micro[5:-2] == ["--scale", "1", "--reps", "1", "--warmup", "0", "--smoke", "--axes", "scale"]
     assert [action for action, _, _ in host.helpers] == ["version", "micro", "cleanup"]
     assert host.connector.databases == set()
 
@@ -502,6 +592,7 @@ def test_verbs_selection_reaches_the_engine_and_the_record(host):
 
     [record] = host.records("verbs").values()
     assert (record["verbs"], record["axes"], record["phase"]) == (["branch", "commit"], ["rows", "scale"], "prod")
+    assert (record["reps"], record["warmup"], record["base"]) == (10, 3, PAPER_BASE)
     assert record["expected_points"] == ["branch:scale=1", "commit:rows=1", "commit:rows=10", "commit:rows=100",
                                          "commit:rows=1000", "commit:rows=10000", "commit:scale=1"]
     assert [point["id"] for point in record["stats"]["points"]] == ["control", *record["expected_points"]]
@@ -552,19 +643,35 @@ def test_verbs_stats_mask_connection_passwords(host):
 def test_measure_runs_the_verb_grid_before_the_agent_workflows(host, monkeypatch):
     steps = []
     monkeypatch.setattr(measure, "load", lambda key: host.system)
-    monkeypatch.setattr(measure, "run_verbs", lambda run, scale, verbs, axes: steps.append(("micro", run.phase, scale)))
+    monkeypatch.setattr(measure, "run_verbs",
+                        lambda run, scale, verbs, axes, smoke: steps.append(("micro", run.phase, scale, smoke)))
     monkeypatch.setattr(measure, "run_campaign", lambda run, native_only: steps.append(("macro", run.phase, native_only)))
 
-    def request(phase, lane, scales, macro_mode):
+    def request(phase, lane, scales, macro_mode, smoke=False):
         return Namespace(system="fake_db", phase=phase, lane=lane, output=host.board, machine="host-1",
-                         scales=scales, verbs=[], axes=[], macro_mode=macro_mode)
+                         scales=scales, verbs=[], axes=[], macro_mode=macro_mode, smoke=smoke)
 
     measure.measure(request("prod", "all", [1, 2], "both"))
     measure.measure(request("prod", "micro", [4], "both"))
     measure.measure(request("alpha", "macro", [1], "native-only"))
+    measure.measure(request("alpha", "micro", [1], "simulation", smoke=True))
 
-    assert steps == [("micro", "prod", 1), ("micro", "prod", 2), ("macro", "prod", False), ("macro", "prod", True),
-                     ("micro", "prod", 4), ("macro", "alpha", True)]
+    assert steps == [("micro", "prod", 1, False), ("micro", "prod", 2, False), ("macro", "prod", False),
+                     ("macro", "prod", True), ("micro", "prod", 4, False), ("macro", "alpha", True),
+                     ("micro", "alpha", 1, True)]
+
+
+def test_smoke_runs_the_verb_grid_once_and_no_agent_workflow(host, monkeypatch, capsys):
+    monkeypatch.setattr(measure, "load", lambda key: host.system)
+    monkeypatch.setattr(measure, "committed_source", lambda: SOURCE)
+
+    code = measure.main(["--system", "dolt", "--phase", "alpha", "--lane", "micro", "--smoke",
+                         "--output", str(host.board), "--machine", "host-1"])
+
+    assert code == 0 and "=== [micro:smoke:W=1] dolt (machine=host-1) ===" in capsys.readouterr().out
+    [record] = host.records("verbs").values()
+    assert (record["reps"], record["warmup"], record["base"]) == (1, 0, SMOKE_BASE)
+    assert host.records("macro") == {} and [action for action, _, _ in host.helpers] == ["version", "micro", "cleanup"]
 
 
 def test_uncommitted_sources_are_refused_before_anything_runs(host, monkeypatch, capsys):

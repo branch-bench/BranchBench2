@@ -9,6 +9,12 @@ runs the full agent workflows with and without simulated operations, and the
 whole verb grid: every axis at W=1 and the scale axes at W=2, 4 and 8.
 --scales, --verbs, --axes and --macro-mode each replace one phase default.
 
+--smoke, with --phase alpha --lane micro, is the smallest real Microbench: at
+W=1, one timed call of each of the eight verbs and no warm-up. Every row count
+is one row (SMOKE_BASE in microbench/verbs/grid.py), not the 100 rows of the
+base. The record states that in `base`, `reps` and `warmup`. --smoke takes no
+other selector and runs no agent workflow.
+
 Records land under --output and nowhere else:
     <system>/verbs/<YYYYMMDD>/bb_<id>.json         one verb-grid run at one W
     <system>/macro/<YYYYMMDD>/campaign_<id>.json   one campaign: six workflows in one mode
@@ -59,7 +65,7 @@ from dblib.systems import load_system, system_catalog, system_dir, system_identi
 from macrobench import task_pb2 as tp
 from macrobench.scenarios import SCENARIOS
 from measure_child import STILL_EXISTS, STORAGE_SCOPE_FILE, VERSION_PREFIX
-from microbench.verbs.grid import AXES, BASE, SCALES, VERBS, points_for_run
+from microbench.verbs.grid import AXES, BASE, SCALES, SMOKE_BASE, VERBS, points_for_run
 
 ROOT = Path(__file__).resolve().parents[2]
 CHILD = Path(__file__).with_name("measure_child.py")
@@ -86,6 +92,8 @@ TERM_GRACE_SEC = 10
 MICRO_DEADLINE_MIN = 180
 MICRO_REPS = 10
 MICRO_WARMUP = 3
+SMOKE_REPS = 1
+SMOKE_WARMUP = 0
 UNKNOWN_CLEANUP = {"status": "unknown", "detail": "the delete or its check did not finish"}
 
 
@@ -375,15 +383,19 @@ def masked(value: object) -> object:
     return value
 
 
-def run_verbs(run: Run, scale: int, verbs: list[str], axes: list[str]) -> None:
-    """Measure the verb grid at one data size and write its record."""
+def run_verbs(run: Run, scale: int, verbs: list[str], axes: list[str], smoke: bool = False) -> None:
+    """Measure the verb grid at one data size and write its record. A smoke run
+    samples each point once, on the one-row state of SMOKE_BASE."""
     system = run.system
     run_id = f"bb_{secrets.token_hex(4)}"
     outdir = system.state_dir / "verbs" / run_id
     outdir.mkdir(parents=True)
     started = utc_now()
+    reps, warmup, base = (SMOKE_REPS, SMOKE_WARMUP, SMOKE_BASE) if smoke else (MICRO_REPS, MICRO_WARMUP, BASE)
     child = ["micro", "--system", system.key, "--database", run_id, "--scale", str(scale),
-             "--reps", str(MICRO_REPS), "--warmup", str(MICRO_WARMUP)]
+             "--reps", str(reps), "--warmup", str(warmup)]
+    if smoke:
+        child.append("--smoke")
     if verbs:
         child += ["--verbs", ",".join(verbs)]
     if axes:
@@ -404,11 +416,11 @@ def run_verbs(run: Run, scale: int, verbs: list[str], axes: list[str]) -> None:
         "run_id": run_id,
         "system": system.meta["system"],
         "scale": scale,
-        "base": dict(BASE),
+        "base": dict(base),
         "verbs": verbs or list(VERBS),
         "axes": axes or None,
-        "reps": MICRO_REPS,
-        "warmup": MICRO_WARMUP,
+        "reps": reps,
+        "warmup": warmup,
         "expected_points": [point.id for point in points_for_run(scale, verbs, axes)],
         "machine": run.machine,
         "date": started.date().isoformat(),
@@ -577,8 +589,9 @@ def measure(args: argparse.Namespace) -> None:
     run = Run(load(args.system), args.phase, args.machine, args.output.expanduser().resolve(), committed_source())
     with sigterm_interrupts():
         for scale in args.scales if args.lane in ("all", "micro") else ():
-            print(f"=== [micro:W={scale}] {args.system} (machine={args.machine}) ===", flush=True)
-            run_verbs(run, scale, args.verbs, args.axes)
+            print(f"=== [micro:{'smoke:' if args.smoke else ''}W={scale}] {args.system} (machine={args.machine}) ===",
+                  flush=True)
+            run_verbs(run, scale, args.verbs, args.axes, args.smoke)
         for native_only in MACRO_MODES[args.macro_mode] if args.lane in ("all", "macro") else ():
             mode = "native-only" if native_only else "simulation"
             print(f"=== [macro:{PHASES[args.phase].preset}:{mode}] {args.system} (machine={args.machine}) ===",
@@ -628,7 +641,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--verbs", type=selection(VERBS, "verbs"), help="comma-separated verbs of the verb grid")
     parser.add_argument("--macro-mode", choices=sorted(MACRO_MODES),
                         help="agent workflows with simulated operations, without them, or both")
+    parser.add_argument("--smoke", action="store_true",
+                        help="with --phase alpha --lane micro: one timed call of each verb at W=1, on one-row state")
     args = parser.parse_args(argv)
+    if args.smoke:
+        selectors = (args.scales, args.axes, args.verbs, args.macro_mode)
+        if args.phase != "alpha" or args.lane != "micro" or any(value is not None for value in selectors):
+            parser.error("--smoke fixes the workload: use it with --phase alpha --lane micro, and without --scales, "
+                         "--axes, --verbs and --macro-mode")
+        # One condition per verb: its scale point at the smoke data size.
+        args.scales, args.axes = [SMOKE_BASE["scale"]], ["scale"]
     phase = PHASES[args.phase]
     args.axes = list(phase.axes) if args.axes is None else args.axes
     args.verbs = args.verbs or []

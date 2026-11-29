@@ -7,7 +7,7 @@ import pytest
 from dblib import result_collector as rc
 from macrobench import schema, task_pb2 as tp
 from macrobench.datagen.ch import CHScale, seed_ch
-from microbench.verbs import grid
+from microbench.verbs import grid, ops
 from microbench.verbs.driver import run_point
 from microbench.verbs.ops import CONTROL, VERB_IMPL, drop, fork
 from tests.fake_backend import FakeSuite
@@ -45,6 +45,22 @@ def test_point_params_hold_the_rest_at_base():
     assert pt.params["scale"] == grid.BASE["scale"]
 
 
+def test_smoke_base_is_the_base_with_every_row_count_at_one():
+    shrunk = {name for name in grid.BASE if grid.SMOKE_BASE[name] != grid.BASE[name]}
+    assert shrunk == {"rows", "written", "upstream", "distance"}      # the parameters that count rows
+    assert all(grid.SMOKE_BASE[name] == 1 for name in shrunk)
+    assert (grid.SMOKE_FOLLOW_UP_ROWS, ops.SMOKE_ROWS_PER_HISTORY_COMMIT) == (1, 1)
+    # The paper's sizes are untouched.
+    assert (grid.BASE["rows"], grid.FOLLOW_UP_ROWS, ops.ROWS_PER_HISTORY_COMMIT) == (100, 1000, 10)
+
+
+def test_point_params_follow_the_base_they_are_held_at():
+    scale = next(p for p in grid.points_for_run(1) if p.id == "commit:scale=1")
+    assert scale.params == grid.BASE and scale.params_on(grid.SMOKE_BASE) == grid.SMOKE_BASE
+    conflict = next(p for p in grid.points_for_run(1) if p.id == "merge:conflict=0.5")
+    assert conflict.params_on(grid.SMOKE_BASE) == dict(grid.SMOKE_BASE, conflict=0.5, rows=1000)
+
+
 @pytest.mark.parametrize("overlap,shared", [(0.0, 0), (0.1, 10), (0.5, 50), (1.0, 100)])
 def test_key_ranges_share_the_requested_rows(overlap, shared):
     a, b = grid.key_ranges(0, 100, overlap, stock_rows=100_000)
@@ -74,13 +90,27 @@ def seeded():
     suite.close_connection()
 
 
-def _run(suite, verb, params, idx=0, reps=2):
+@pytest.fixture
+def written(monkeypatch):
+    """The row count of each untimed update, in the order of the run."""
+    sizes = []
+    update_rows = ops.update_rows
+
+    def recorded(suite, ref, start, n, *rest, **more):
+        sizes.append(n)
+        update_rows(suite, ref, start, n, *rest, **more)
+
+    monkeypatch.setattr(ops, "update_rows", recorded)
+    return sizes
+
+
+def _run(suite, verb, params, idx=0, reps=2, **sizes):
     """One point as the driver runs it: on a branch forked from the base
     and dropped afterwards."""
     fork(suite, f"p{idx}", "main")
     try:
         return run_point(f"{verb.name}:test", verb, params, suite, "main", f"p{idx}",
-                         reps=reps, warmup=1, storage_reps=0, stock_rows=STOCK_ROWS, log=lambda m: None)
+                         reps=reps, warmup=1, storage_reps=0, stock_rows=STOCK_ROWS, log=lambda m: None, **sizes)
     finally:
         drop(suite, f"p{idx}")
 
@@ -117,3 +147,19 @@ def test_control_point_records_only_deferred_storage(seeded):
     assert out["status"] == "ok"
     assert out["latency"] == {} and out["storage"] == {}
     assert out["deferred"]["n"] == 2
+
+
+def test_smoke_sizes_make_every_untimed_write_of_every_verb_one_row(seeded, written):
+    for i, verb in enumerate((CONTROL, *VERB_IMPL.values())):
+        out = _run(seeded, verb, dict(grid.SMOKE_BASE), idx=40 + i, follow_up_rows=grid.SMOKE_FOLLOW_UP_ROWS,
+                   history_rows=ops.SMOKE_ROWS_PER_HISTORY_COMMIT)
+        assert out["status"] in ("ok", "unsupported"), out
+        assert not any(b.startswith(f"p{40 + i}") for b in seeded.branches)
+    assert written and set(written) == {1}
+
+
+def test_history_commits_keep_their_ten_rows_outside_a_smoke_run(seeded, written):
+    # The one commit on a deleted branch, and the commit before a reverted one.
+    for i, name in enumerate(("delete", "revert")):
+        _run(seeded, VERB_IMPL[name], dict(grid.BASE, rows=5, written=5), idx=60 + i)
+    assert set(written) == {5, ops.ROWS_PER_HISTORY_COMMIT}

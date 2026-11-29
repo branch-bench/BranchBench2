@@ -34,6 +34,11 @@ FOLLOW_UP_ROWS = 1000
 # Rows of ``stock`` in one warehouse (CHScale.items): the key space the
 # verbs' updates are drawn from.
 STOCK_ROWS = 100_000
+# The smoke run: every row count at one row, the least state that still
+# gives each verb something to do. One call of each verb then proves the
+# path on a system. It is not a measurement of the base point.
+SMOKE_BASE = dict(BASE, rows=1, written=1, upstream=1, distance=1)
+SMOKE_FOLLOW_UP_ROWS = 1
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,11 @@ class Point:
 
     @property
     def params(self) -> dict:
-        p = dict(BASE)
+        return self.params_on(BASE)
+
+    def params_on(self, base: dict) -> dict:
+        """The point's parameters when the rest are held at ``base``."""
+        p = dict(base)
         p.update(self.axis.fixed)
         p[self.axis.name] = self.value
         return p

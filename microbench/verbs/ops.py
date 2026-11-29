@@ -21,6 +21,7 @@ from dblib.db_api import DBToolSuite, OpResult, OpStatus
 from microbench.verbs.grid import FOLLOW_UP_ROWS, STOCK_ROWS, key_ranges
 
 ROWS_PER_HISTORY_COMMIT = 10
+SMOKE_ROWS_PER_HISTORY_COMMIT = 1
 
 
 @dataclass
@@ -31,6 +32,7 @@ class Ctx:
     stock_rows: int = STOCK_ROWS
     log: callable = print
     new_suite: callable = None     # a fresh suite (own connection) for a concurrent client
+    history_rows: int = ROWS_PER_HISTORY_COMMIT   # rows of a commit that only builds history
 
 
 # -- untimed helpers ------------------------------------------------------
@@ -111,7 +113,7 @@ class Branch(Verb):
         ps = {"source": ctx.point, "live": []}
         if p["age"] > 0:
             # age + 1 commits: the first is ``age`` behind the head.
-            ids = commits_of(ctx.suite, ctx.point, p["age"] + 1, ROWS_PER_HISTORY_COMMIT, 1)
+            ids = commits_of(ctx.suite, ctx.point, p["age"] + 1, ctx.history_rows, 1)
             ps["source"] = f"{ctx.point}@{ids[0]}"
         for i in range(p["live"] - 1):
             ps["live"].append(fork(ctx.suite, f"{ctx.point}l{i}", ctx.point))
@@ -167,13 +169,13 @@ class Delete(Verb):
         # its own key range; one is the plain delete, more are deleted at
         # once by that many clients.
         k = max(1, int(p["parallel"]))
-        n = max(p["written"], p["commits"] * ROWS_PER_HISTORY_COMMIT, 1)
+        n = max(p["written"], p["commits"] * ctx.history_rows, 1)
         children = []
         for j in range(k):
             child = fork(ctx.suite, f"{ctx.point}a{ctx.rep}" + (f"_{j}" if k > 1 else ""), ctx.point)
             start, start_b = key_ranges(ctx.rep * k + j, n, stock_rows=ctx.stock_rows)
             update_rows(ctx.suite, child, start, p["written"])
-            commits_of(ctx.suite, child, p["commits"], ROWS_PER_HISTORY_COMMIT, start_b)
+            commits_of(ctx.suite, child, p["commits"], ctx.history_rows, start_b)
             children.append(child)
         return {"children": children, "deleted": [False] * k}
 
@@ -327,8 +329,8 @@ class Revert(Verb):
 
     def prepare_rep(self, ctx, p, ps):
         child = fork(ctx.suite, f"{ctx.point}a{ctx.rep}", ctx.point)
-        start_a, start_b = key_ranges(ctx.rep, max(p["rows"], ROWS_PER_HISTORY_COMMIT), stock_rows=ctx.stock_rows)
-        update_rows(ctx.suite, child, start_a, ROWS_PER_HISTORY_COMMIT)
+        start_a, start_b = key_ranges(ctx.rep, max(p["rows"], ctx.history_rows), stock_rows=ctx.stock_rows)
+        update_rows(ctx.suite, child, start_a, ctx.history_rows)
         commit(ctx.suite, child, "base")
         update_rows(ctx.suite, child, start_b, p["rows"])
         to_revert = commit(ctx.suite, child, "to revert")
@@ -366,10 +368,11 @@ VERB_IMPL = {v.name: v for v in (Branch(), Commit(), Delete(), Diff(), Merge(), 
 CONTROL = Control()
 
 
-def follow_up(suite: DBToolSuite, ref: str, rep: int, stock_rows: int = STOCK_ROWS) -> None:
-    """The deferred writes: FOLLOW_UP_ROWS updates on ``ref``, on keys the
+def follow_up(suite: DBToolSuite, ref: str, rep: int, stock_rows: int = STOCK_ROWS,
+              rows: int = FOLLOW_UP_ROWS) -> None:
+    """The deferred writes: ``rows`` updates on ``ref``, on keys the
     rep's own writes did not touch (the upper half of the warehouse)."""
     half = stock_rows // 2
-    slots = max(1, (stock_rows - half) // FOLLOW_UP_ROWS)
-    start = half + 1 + (rep % slots) * FOLLOW_UP_ROWS
-    update_rows(suite, ref, start, min(FOLLOW_UP_ROWS, stock_rows - start + 1))
+    slots = max(1, (stock_rows - half) // rows)
+    start = half + 1 + (rep % slots) * rows
+    update_rows(suite, ref, start, min(rows, stock_rows - start + 1))

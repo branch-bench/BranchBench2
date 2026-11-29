@@ -17,6 +17,12 @@ with the backend's storage read before and after (after a flush), and,
 for branch and commit, once more after FOLLOW_UP_ROWS updates on the new
 branch. The control point measures those follow-up writes alone.
 
+``--smoke`` shrinks the state and nothing else: every point starts from
+SMOKE_BASE (one row wherever the base has a row count), the follow-up
+writes and each history commit are one row, and the control runs once.
+The data load stays whole. The caller still chooses the points and the
+reps.
+
 Outputs, under --outdir: ``micro_verbs_<system>_w<W>.parquet`` (one row
 per timed verb, as the macrobench records them) and
 ``micro_verbs_<system>_w<W>_stats.json`` (per point: parameters, status,
@@ -42,10 +48,13 @@ from macrobench import schema as mschema
 from macrobench import task_pb2 as tp
 from macrobench.datagen.ch import CHScale, seed_ch
 from macrobench.runner import implementation_report
-from microbench.verbs.grid import BASE, FOLLOW_UP_ROWS, STOCK_ROWS, VERBS, points_for_run
-from microbench.verbs.ops import CONTROL, VERB_IMPL, Ctx, drop, follow_up, fork
+from microbench.verbs.grid import (BASE, FOLLOW_UP_ROWS, SMOKE_BASE, SMOKE_FOLLOW_UP_ROWS, STOCK_ROWS, VERBS,
+                                   points_for_run)
+from microbench.verbs.ops import (CONTROL, ROWS_PER_HISTORY_COMMIT, SMOKE_ROWS_PER_HISTORY_COMMIT, VERB_IMPL, Ctx,
+                                  drop, follow_up, fork)
 
 CONTROL_REPS = 3
+SMOKE_CONTROL_REPS = 1
 
 
 def _flush(suite, spine):
@@ -61,9 +70,11 @@ def _quantiles(xs):
 
 
 def run_point(point_id, verb, params, suite, spine, point_branch, *, reps, warmup,
-              storage_reps, stock_rows, log, new_suite=None):
+              storage_reps, stock_rows, log, new_suite=None, follow_up_rows=FOLLOW_UP_ROWS,
+              history_rows=ROWS_PER_HISTORY_COMMIT):
     """All reps of one point on ``point_branch``. Returns the summary."""
-    ctx = Ctx(suite=suite, point=point_branch, stock_rows=stock_rows, log=log, new_suite=new_suite)
+    ctx = Ctx(suite=suite, point=point_branch, stock_rows=stock_rows, log=log, new_suite=new_suite,
+              history_rows=history_rows)
     out = {"id": point_id, "verb": verb.name, "params": params, "status": "ok", "reps": [],
            "errors": [], "prep_sec": 0.0}
     t0 = time.time()
@@ -116,7 +127,7 @@ def run_point(point_id, verb, params, suite, spine, point_branch, *, reps, warmu
                 ok = res is None or res.ok
                 if verb.deferred and ok and verb.deferred_ref(rs):
                     t2 = time.time()
-                    follow_up(suite, verb.deferred_ref(rs), i, stock_rows)
+                    follow_up(suite, verb.deferred_ref(rs), i, stock_rows, follow_up_rows)
                     out["prep_sec"] += time.time() - t2
                     if measure:
                         _flush(suite, spine)
@@ -163,6 +174,9 @@ def _argument_parser() -> argparse.ArgumentParser:
                     help="timed reps that also read storage (default 0 = all of them)")
     ap.add_argument("--no-gc", action="store_true", help="no backend GC between points")
     ap.add_argument("--no-control", action="store_true", help="skip the follow-up-writes control point")
+    ap.add_argument("--smoke", action="store_true",
+                    help="start every point from the one-row smoke base, with one-row follow-up writes and "
+                         "history commits, and one control rep")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--suffix", default="", help="appended to the run id and file names (a supplementary run)")
     ap.add_argument("--skip-done", metavar="STATS_JSON", action="append", default=[],
@@ -241,9 +255,15 @@ def _run(args: argparse.Namespace, points: list, done: set[str], *,
         except Exception:
             pass
 
+    if args.smoke:
+        point_base, follow_up_rows, history_rows, control_reps = (
+            SMOKE_BASE, SMOKE_FOLLOW_UP_ROWS, SMOKE_ROWS_PER_HISTORY_COMMIT, SMOKE_CONTROL_REPS)
+    else:
+        point_base, follow_up_rows, history_rows, control_reps = (
+            BASE, FOLLOW_UP_ROWS, ROWS_PER_HISTORY_COMMIT, CONTROL_REPS)
     stats = {"run_id": run_id, "backend": backend_name, "scale": args.scale, "seed": args.seed,
              "reps": args.reps, "warmup": args.warmup, "storage_reps": args.storage_reps,
-             "follow_up_rows": FOLLOW_UP_ROWS, "base": BASE, "native_only": native_only(),
+             "follow_up_rows": follow_up_rows, "base": point_base, "native_only": native_only(),
              "implementation": implementation_report(target.suite_type), "setup": {}, "points": [], "status": "running"}
 
     def save():
@@ -270,9 +290,9 @@ def _run(args: argparse.Namespace, points: list, done: set[str], *,
         close(suite)
     save()
 
-    todo = [("control", CONTROL, dict(BASE, scale=args.scale), CONTROL_REPS)] \
+    todo = [("control", CONTROL, dict(point_base, scale=args.scale), control_reps)] \
         if not (args.no_control or "control" in done) else []
-    todo += [(pt.id, VERB_IMPL[pt.axis.verb], pt.params, args.reps) for pt in points]
+    todo += [(pt.id, VERB_IMPL[pt.axis.verb], pt.params_on(point_base), args.reps) for pt in points]
     status = "completed"
     try:
         for idx, (pid, verb, params, reps) in enumerate(todo):
@@ -284,7 +304,8 @@ def _run(args: argparse.Namespace, points: list, done: set[str], *,
                 fork(suite, point_branch, spine)
                 res = run_point(pid, verb, params, suite, spine, point_branch, reps=reps,
                                 warmup=args.warmup, storage_reps=args.storage_reps,
-                                stock_rows=args.stock_rows, log=log, new_suite=new_suite)
+                                stock_rows=args.stock_rows, log=log, new_suite=new_suite,
+                                follow_up_rows=follow_up_rows, history_rows=history_rows)
             except Exception as e:
                 traceback.print_exc()
                 res = {"id": pid, "verb": verb.name, "params": params, "status": "crashed",
