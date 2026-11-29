@@ -1,8 +1,8 @@
 # Add a database to BranchBench
 
 Submit the complete database integration in this repository. The engine CLI
-must work without the leaderboard. After the merge, the leaderboard follows
-engine `main` automatically and publishes the alpha result.
+must work without the leaderboard. After the merge, this repository measures
+the system on a fresh EC2 worker, and the leaderboard publishes the result.
 
 Create one self-contained directory:
 
@@ -82,9 +82,33 @@ one engine PR. State which checks used a live database.
 
 ## 4. Publication
 
-The database maker does not change the leaderboard repository. The leaderboard
-checks engine `main` every five minutes. When it has moved, the leaderboard
-commits the new engine pin and lockfile, benchmarks the changed self-hosted
-systems on a fresh EC2 worker, and publishes their results to the alpha site.
-Hosted systems need a separately configured run. Alpha timings are not
+The database maker does not change the leaderboard repository. When a
+maintainer merges the pull request into `main`, the workflow
+[Run benchmarks](.github/workflows/run-benchmarks.yml) measures each
+self-hosted system package that the merge changed. Each system runs on a fresh
+EC2 worker at the merged commit. The leaderboard imports the completed results
+on its own schedule.
+
+The default run is the Alpha phase with both lanes: a `t3a.xlarge` worker, the
+mini Macrobench with simulation, and Microbench at W=1. Alpha timings are not
 calibrated production rankings.
+
+To request other settings, add `dblib/systems/<system>/benchmark.json` to the
+pull request. For example, this file requests the full Macrobench on the Prod
+hardware:
+
+```json
+{"phase": "prod", "lane": "macro"}
+```
+
+The fields are `phase` (`alpha` or `prod`), `lane` (`all`, `macro` or `micro`),
+`scales` (Microbench warehouse counts from 1, 2, 4, 8) and `hardware_profile`
+(a row of the maintainer-owned hardware table). The file applies only to the
+merge that adds or changes it. A later change to the package runs Alpha again.
+
+These changes start no run: a change to Markdown files only, a direct push to
+`main`, a hosted system, and a change outside `dblib/systems/<system>/`. A
+maintainer can start a run for named systems with **Run workflow**.
+
+[scripts/ci/README.md](scripts/ci/README.md) describes the workflow, the rule
+for changes to shared benchmark code, and the operator configuration.

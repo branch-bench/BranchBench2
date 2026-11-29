@@ -1,0 +1,224 @@
+name: Run benchmarks
+
+# Measures database systems on EC2 and puts the records in the private results
+# bucket. scripts/ci/README.md describes the configuration and the AWS roles.
+# The leaderboard repository imports the results on its own schedule.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: Comma-separated keys of self-hosted system packages in dblib/systems.
+        required: true
+        type: string
+      phase:
+        description: alpha = t3a.xlarge, 64 GiB data disk, mini smoke run. prod = c8i.4xlarge, 500 GiB data disk, full run.
+        required: true
+        default: alpha
+        type: choice
+        options:
+          - alpha
+          - prod
+      lane:
+        description: Benchmark lane.
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - macro
+          - micro
+      scales:
+        description: Comma-separated Microbench warehouse counts from 1,2,4,8. Empty follows the phase (1 for alpha; 1,2,4,8 for prod).
+        required: false
+        type: string
+      hardware_profile:
+        description: Row of the hardware table in scripts/ci/producer.py. Empty follows the phase.
+        required: false
+        type: string
+      verbs:
+        description: Comma-separated Microbench branch operations. Empty runs all eight.
+        required: false
+        type: string
+      axes:
+        description: Comma-separated Microbench condition axes. Empty follows the phase (scale for alpha; all axes for prod).
+        required: false
+        type: string
+      macro_mode:
+        description: Macrobench campaigns. auto follows the phase (simulation for alpha; both for prod).
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - simulation
+          - native-only
+          - both
+
+permissions:
+  contents: read
+
+env:
+  RESULTS_BUCKET: ${{ vars.RESULTS_BUCKET }}
+  WORKER_INSTANCE_PROFILE: ${{ vars.WORKER_INSTANCE_PROFILE }}
+  DAPLAB_PROJECT: ${{ vars.DAPLAB_PROJECT }}
+  DAPLAB_OWNER: ${{ vars.DAPLAB_OWNER }}
+
+jobs:
+  # No AWS access. Every later job needs a plan from main of this repository.
+  # A push is planned only when it is the merge of a pull request into main.
+  plan:
+    if: github.repository == 'branch-bench/BranchBench2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Choose the systems and settings of this run
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          SYSTEMS: ${{ inputs.systems }}
+          PHASE: ${{ inputs.phase }}
+          LANE: ${{ inputs.lane }}
+          SCALES: ${{ inputs.scales }}
+          HARDWARE_PROFILE: ${{ inputs.hardware_profile }}
+          VERBS: ${{ inputs.verbs }}
+          AXES: ${{ inputs.axes }}
+          MACRO_MODE: ${{ inputs.macro_mode }}
+        run: |
+          python3 scripts/ci/producer.py plan --event "$GITHUB_EVENT_NAME" --before "$BEFORE" --after "$GITHUB_SHA" \
+            --systems "$SYSTEMS" --phase "$PHASE" --lane "$LANE" --scales "$SCALES" \
+            --hardware-profile "$HARDWARE_PROFILE" --verbs "$VERBS" --axes "$AXES" --macro-mode "$MACRO_MODE" \
+            >> "$GITHUB_OUTPUT"
+
+  launch:
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    # The workers and their uploads carry this attempt number. The later jobs
+    # read it here, because GitHub can rerun them alone under a new number.
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.BENCHMARK_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Start one EC2 worker per system
+        env:
+          PLAN: ${{ needs.plan.outputs.jobs }}
+          LAUNCH_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 scripts/ci/producer.py launch
+
+  # A prod worker can live for 645 minutes and a hosted job for 360. Two jobs
+  # of at most 330 minutes each cover that time. An observer repeats a failed
+  # EC2 query. It fails only when its last query failed.
+  observe-1:
+    needs: [plan, launch]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.BENCHMARK_ROLE_ARN }}
+          aws-region: us-east-1
+          role-duration-seconds: 21600
+
+      - name: Wait for the workers
+        env:
+          LAUNCH_ATTEMPT: ${{ needs.launch.outputs.attempt || github.run_attempt }}
+        run: python3 scripts/ci/producer.py wait --minutes 330
+
+  observe-2:
+    needs: [plan, launch, observe-1]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.BENCHMARK_ROLE_ARN }}
+          aws-region: us-east-1
+          role-duration-seconds: 21600
+
+      - name: Wait for the workers
+        env:
+          LAUNCH_ATTEMPT: ${{ needs.launch.outputs.attempt || github.run_attempt }}
+        run: python3 scripts/ci/producer.py wait --minutes 330
+
+  # Runs after success, failure and cancellation. It publishes complete uploads.
+  finish:
+    needs: [plan, launch, observe-1, observe-2]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      LAUNCH_ATTEMPT: ${{ needs.launch.outputs.attempt || github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.BENCHMARK_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Write the completed marker of each complete upload
+        env:
+          PLAN: ${{ needs.plan.outputs.jobs }}
+        run: python3 scripts/ci/producer.py finish
+
+      # Terminates the workers that still exist, in two cases only. Case 1: the
+      # run was cancelled. Case 2: both observers ended normally, so every
+      # worker had its full time. After a failed observer the workers continue,
+      # and the shutdown timer on each VM ends them. Re-run failed jobs then
+      # observes again. In a step, cancelled() is true only for a cancellation
+      # while this job runs. An earlier one shows as an observer that is
+      # cancelled or skipped.
+      - name: Terminate the workers of this run attempt
+        if: >-
+          ${{ always() && (cancelled()
+          || contains(fromJSON('["cancelled", "skipped"]'), needs.observe-1.result)
+          || contains(fromJSON('["cancelled", "skipped"]'), needs.observe-2.result)
+          || (needs.observe-1.result == 'success' && needs.observe-2.result == 'success')) }}
+        run: python3 scripts/ci/producer.py cleanup

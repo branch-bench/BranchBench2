@@ -7,9 +7,11 @@ BranchBench2 must run benchmarks without a leaderboard checkout.
 | Database API, workload protobufs, scenarios, measurement and result files | Engine |
 | Concrete adapters and reusable database connectors | Engine |
 | Standalone microbench, macrobench and verb-grid commands | Engine |
-| Server installation/start/check/stop scripts and system presentation metadata | Leaderboard |
-| Benchmark campaigns, recovery journals, publication checks and website | Leaderboard |
-| Maintainer-merge workflow, AWS workers and S3 publication | Leaderboard |
+| Server installation/start/check/stop scripts and system presentation metadata (`dblib/systems/<system>/`) | Engine |
+| Cloud benchmark campaigns: the measurement of one system on an EC2 worker (`scripts/ci/measure.py`) | Engine repository |
+| Benchmark workflow for merged pull requests, EC2 workers and result upload to S3 (`.github/workflows/`, `scripts/ci/`) | Engine repository |
+| Local benchmark CLI and its recovery journals | Leaderboard |
+| Result import from S3, import validation, publication checks and website | Leaderboard |
 
 ## Execution boundary
 
@@ -28,8 +30,8 @@ and datasets. A build must fail if protobuf generation fails.
 ## Contribution and verification
 
 Database makers add adapters, connectors, registration, and tests to this
-repository. They then register the published engine revision in the leaderboard.
-The leaderboard must use one immutable engine revision and retain its provenance.
+repository. The benchmark workflow measures the merged revision.
+Each record must name the one immutable engine revision that it measured.
 
 Server-free tests verify execution and lifecycle behavior with fake databases.
 They do not prove compatibility with a real provider. Live tests must report

@@ -14,11 +14,13 @@ a database, loads data, and supplies a `PreparedTarget` to the abstract
 runners. The runners do not select database vendors. The CLI selects a
 connector and applies the configured cleanup policy.
 
-The engine works without a leaderboard checkout. The separate
+The engine works without a leaderboard checkout. This repository also owns
+the benchmark workflow: `.github/workflows/run-benchmarks.yml` and
+`scripts/ci/` measure merged system packages on EC2 workers and put the
+records in a private S3 bucket. The separate
 [leaderboard application](https://github.com/branch-bench/BranchBench2-Leaderboard)
-imports this package and owns server scripts, run recovery, AWS workers,
-maintainer-merge automation, validation, publication, and the website.
-The engine contains no leaderboard, GitHub Actions, AWS worker, or S3 code.
+imports those records and owns validation, publication, and the website.
+The engine packages contain no leaderboard, GitHub Actions, AWS, or S3 code.
 
 See [ownership requirements](requirements/README.md) and the
 [database contribution guide](CONTRIBUTING.md).
@@ -68,6 +70,7 @@ macrobench/         # Macrobenchmark scenarios, schema generators, configs and r
 util/               # Shared helpers (SQL loading, DB utilities)
 db_setup/           # The CH-benCHmark schema and seed dataset, plus loader scripts
 scripts/plotting/   # Plotting and analysis scripts (optional extra: plotting)
+scripts/ci/         # Benchmark workflow code: EC2 launch, measurement entry point, result upload
 tests/              # Runner, connector and adapter tests; live tests require servers
 requirements/       # Ownership and standalone execution requirements
 run_stats_final/    # Result artifacts of the paper's runs
@@ -630,4 +633,4 @@ See [Result rows](#result-rows); the authoritative definition is
 - **Database schemas and dataset**: See `db_setup/` and `macrobench/schema/`
 - **Database integrations**: `dblib/systems/<system>/`
 - **Adding a database**: [CONTRIBUTING.md](CONTRIBUTING.md)
-- **Leaderboard publication**: the leaderboard repository pins an immutable engine revision and reads these integrations from it
+- **Benchmark runs and publication**: [scripts/ci/README.md](scripts/ci/README.md)
