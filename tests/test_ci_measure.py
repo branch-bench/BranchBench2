@@ -24,7 +24,7 @@ from dblib import result_collector as rc
 from dblib.connector import Connector, DatabaseHandle
 from macrobench import task_pb2 as mtp
 from macrobench.datagen.ch import CHScale
-from macrobench.scenarios import SCENARIOS
+from macrobench.scenarios import listed_keys
 from microbench.verbs import driver, ops
 from microbench.verbs.grid import BASE
 from tests.fake_backend import FakeSuite
@@ -341,14 +341,14 @@ def test_campaign_writes_six_attempts_and_a_finished_campaign_record(host):
     assert campaign | {"id": "", "started": "", "finished": "", "attempts": {}, "python": "", "platform": "",
                        "environment": {}, "engine": {}} == {
         "schema_version": 4, "suite": "macro-1", "record": "campaign", "phase": "alpha", "id": "",
-        "preset": "mini", "scenarios": list(SCENARIOS), "machine": "host-1", "started": "", "system": "Fake DB",
+        "preset": "mini", "scenarios": listed_keys(), "machine": "host-1", "started": "", "system": "Fake DB",
         "finished": "", "aborted": None, "server": {"started_here": True, "stop": "stopped"}, "attempts": {},
         "version": "FakeDB 1.0", "source": {"commit": COMMIT, "dirty": False, "changed_during_run": False},
         "engine": {}, "python": "", "platform": "", "environment": {}, "execution_profile": "economic_single_vm"}
-    assert campaign["engine"] == {"name": "db-fork", "version": campaign["engine"]["version"],
+    assert campaign["engine"] == {"name": "branchbench", "version": campaign["engine"]["version"],
                                   "url": SOURCE.url, "commit": COMMIT}
     assert campaign["finished"] >= campaign["started"] and set(campaign["environment"]) == {"cpu", "cpus", "memory_bytes"}
-    assert set(attempts) == set(SCENARIOS)
+    assert set(attempts) == set(listed_keys())
     assert campaign["attempts"] == {scenario: record["attempt_id"] for scenario, record in attempts.items()}
     for scenario, record in attempts.items():
         assert set(record) == ATTEMPT_KEYS

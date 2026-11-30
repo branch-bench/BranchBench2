@@ -66,7 +66,7 @@ import measure_trace
 from dblib.connector import Connector, connector_names, load_connector
 from dblib.systems import load_system, system_catalog, system_dir, system_identity
 from macrobench import task_pb2 as tp
-from macrobench.scenarios import SCENARIOS
+from macrobench.scenarios import listed_keys
 from measure_child import (
     DATAOPS_DATASET,
     DATAOPS_OPERATIONS,
@@ -83,7 +83,7 @@ CHILD = Path(__file__).with_name("measure_child.py")
 # What a run imports or reads. A change here changes what the records measure.
 SOURCE_PATHS = ("dblib", "macrobench", "microbench", "util", "db_setup", "scripts/ci",
                 "build_protos.py", "pyproject.toml", "uv.lock")
-ENGINE = "db-fork"
+ENGINE = "branchbench"
 MACRO_SCHEMA_VERSION = 4
 MACRO_SUITE = "macro-1"
 VERBS_SUITE = "verbs-1"
@@ -694,7 +694,7 @@ def run_campaign(run: Run, native_only: bool) -> None:
     campaign that stops early stays visible."""
     system = run.system
     started = utc_now()
-    campaign = {"id": secrets.token_hex(4), "preset": PHASES[run.phase].preset, "scenarios": list(SCENARIOS),
+    campaign = {"id": secrets.token_hex(4), "preset": PHASES[run.phase].preset, "scenarios": listed_keys(),
                 "machine": run.machine, "started": started.isoformat(timespec="seconds"),
                 **({"native_only": True} if native_only else {})}
     env = system.env | ({"DBFORK_NATIVE_ONLY": "1"} if native_only else {})
@@ -707,7 +707,7 @@ def run_campaign(run: Run, native_only: bool) -> None:
     print(f"campaign {campaign['id']}: {campaign['preset']} preset, native_only {native_only}; {path}", flush=True)
     try:
         record["version"] = server.start()
-        for scenario in SCENARIOS:
+        for scenario in listed_keys():
             attempt = run_attempt(run, env, scenario, campaign, record["version"])
             record["attempts"][scenario] = attempt["attempt_id"]
             write_json(path, record)
