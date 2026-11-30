@@ -2,7 +2,11 @@
 # Ensure Doltgres is installed in one of the locations dolt/start checks.
 set -euo pipefail
 
-if command -v doltgres >/dev/null 2>&1 || [ -x "$HOME/doltgres-1.4.0/dl/doltgresql-linux-amd64/bin/doltgres" ]; then
+# DOLT_* is the prefix the dolt connector forwards to this script.
+ver="${DOLT_VERSION:-v1.5.0}"
+dest="$HOME/doltgres-${ver#v}/dl"
+
+if command -v doltgres >/dev/null 2>&1 || [ -x "$dest/doltgresql-linux-amd64/bin/doltgres" ]; then
     exit 0
 fi
 
@@ -13,9 +17,6 @@ if [ "$(uname -s)" = "Linux" ]; then
         aarch64|arm64) platform="linux-arm64" ;;
         *) echo "Unsupported Linux architecture for doltgres: $arch" >&2; exit 1 ;;
     esac
-    # DOLT_* is the prefix the dolt connector forwards to this script.
-    ver="${DOLT_VERSION:-v1.4.0}"
-    dest="$HOME/doltgres-1.4.0/dl"
     mkdir -p "$dest" "$HOME/.local/bin"
     url="https://github.com/dolthub/doltgresql/releases/download/${ver}/doltgresql-${platform}.tar.gz"
     curl -fsSL "$url" | tar -xz -C "$dest"
