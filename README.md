@@ -1,41 +1,36 @@
-# BranchBench (BB2): a benchmark for database branching in agentic workloads
+# BranchBench2: Benchmark for database branching in agentic workloads
 
 Agents increasingly explore, test and undo changes on real databases, and
-for that they need what developers get from git: branches they can create,
-compare, merge and throw away. Many systems now offer some form of
-database branching, implemented at very different layers, with different
-semantics and very different costs. BB2 measures them on the same footing.
+for that they need version control, similar to what developers get from git: 
+branches they can create, compare, merge and throw away. 
+Many systems now offer some form of database branching, implemented at very 
+different layers, with different semantics and very different costs. The goal of
+this benchmark is to measure them under a unified setting.
 
-- **One git-like API** (`dblib/db_api.py`) over every system: `branch`,
-  `commit`, `diff`, `log`, `merge`, `rebase`, `revert`, `reset`, `delete`,
-  plus `exec()` to run SQL on one or more branches.
-- **Adapters** that map the API onto each system's own primitives and
-  simulate what a system lacks, reporting every operation as native,
-  simulated or unsupported, so a run separates what the engine does from
-  what the adapter adds.
-- **Six agent scenarios** (macrobenchmark): RL rollouts, context
-  management, multi-agent collaboration, a development agent, an operations
-  agent recovering from an incident, and a data agent. Each records every
-  operation's latency, splits branch work from data work, tracks storage,
-  and checks invariants that define a correct outcome.
-- **A per-operation microbenchmark** that varies one condition at a time
-  (data size, history depth, live branches, conflicts, ...).
+<p align="center"><img src="guides/figures/arch.svg" alt="BranchBench architecture: synthesized workloads and your agent call one git-like API, adapters map it onto each branchable database, and every call's latency and storage delta is recorded in parquet files" width="80%"></p>
 
-Evaluated systems: Dolt and Doltgres, MatrixOne, SeekDB, Chronos, Neon, and
-PostgreSQL 18's database clone (`file_copy`) as a baseline. See
-[guides/backends.md](guides/backends.md) for the full list, including the
-experimental adapters (Xata, TerminusDB), which are not officially
-supported.
+A workload is either one of the synthesized, parameterized benchmarks
+([macrobenchmark](guides/macrobench.md), [microbenchmark](guides/microbench.md))
+or your own agent, which calls the same operations as tools
+([guides/agents.md](guides/agents.md)). Both go through one API
+([guides/api.md](guides/api.md)). Every branch operation and every `exec()`
+call is timed and its storage change recorded, and the rows land in a
+parquet file to inspect and plot after the run.
 
-This repository is the benchmark engine: the API, the adapters and
-connectors in `dblib/systems/`, the runners and the standalone commands. It
-runs without a leaderboard checkout. It also owns the benchmark workflow:
-`.github/workflows/run-benchmarks.yml` and `scripts/ci/` measure merged
-system packages on EC2 workers and put the records in a private S3 bucket.
-The separate [leaderboard application](https://github.com/branch-bench/BranchBench2-Leaderboard)
-imports those records and owns validation, publication and the website. To
-add a database, a scenario or an agent workflow, see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+## Systems under test
+
+Each system is one package under [`dblib/systems/`](dblib/systems/), with
+its adapter, connector and setup notes; [guides/backends.md](guides/backends.md)
+has the full list and what each one supports. The paper measures seven:
+Dolt, Doltgres, MatrixOne, SeekDB, Chronos, Neon, and PostgreSQL 18's
+database clone (`file_copy`) as a baseline.
+
+<p align="center"><img src="guides/figures/headline_pareto.png" alt="Branch cost, data cost and storage added for the seven systems, as three pairwise Pareto frontiers" width="40%"></p>
+
+Each system's cost of branch operations, cost of data operations and
+storage added, over the six macrobenchmark scenarios (geometric mean; 0 is
+the worst system, 1 the best, on a log scale). The dashed line is each
+panel's Pareto frontier. No system is best on all three.
 
 ## Quick start
 
