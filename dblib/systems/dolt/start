@@ -13,10 +13,13 @@ if [ -f "$runs/dolt.pid" ] && kill -0 "$(cat "$runs/dolt.pid")" 2>/dev/null; the
     exit 0
 fi
 
+ver="${DOLT_VERSION:-v1.5.0}"
+fallback_bin="$HOME/doltgres-${ver#v}/dl/doltgresql-linux-amd64/bin/doltgres"
+
 if command -v doltgres >/dev/null 2>&1; then
     doltgres_bin="$(command -v doltgres)"
-elif [ -x "$HOME/doltgres-1.4.0/dl/doltgresql-linux-amd64/bin/doltgres" ]; then
-    doltgres_bin="$HOME/doltgres-1.4.0/dl/doltgresql-linux-amd64/bin/doltgres"
+elif [ -x "$fallback_bin" ]; then
+    doltgres_bin="$fallback_bin"
 else
     echo "doltgres binary not found" >&2
     exit 1
