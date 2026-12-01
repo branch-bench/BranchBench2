@@ -24,12 +24,18 @@
 # outroot is run_stats/macro_<UTC date>; if that exists already, a
 # _<HHMM> suffix is added so an earlier set is never overwritten.
 #
-# Servers: before a local backend's runs, its server is started if its port
-# is not listening, and a server this script started is stopped after that
-# backend's runs (and on Ctrl-C / exit). A server that was already running
-# is used as is and left running. --no-manage-servers skips all of that and
-# only checks reachability. Neon is remote and needs NEON_API_KEY_ORG (from
-# the environment or .env).
+# Servers: before a local backend's runs, if its port is not listening, its
+# server is started in its container (python -m dblib.systems.lifecycle
+# <backend> start; needs Docker), and a container this script started is
+# stopped after that backend's runs (and on Ctrl-C / exit). A server that
+# was already running is used as is and left running. --no-manage-servers
+# skips all of that and only checks reachability. file_copy's data directory
+# (PGSQL_DATA_DIR) must be on a filesystem that can clone files (XFS with
+# reflink, or btrfs), or its container refuses to start. Neon is remote and
+# needs NEON_API_KEY_ORG. Settings come from the environment or <repo>/.env
+# (scripts/load_env.sh; the environment wins).
+# Ports and data directories are the adapters' (guides/backends.md); the
+# container listens on that port and stores its data in that directory.
 # Remote servers: with DBFORK_SERVER_HOST=<ip> (environment or .env) the
 # servers are on another machine, or one per machine with each backend's
 # own host variable (DOLT_HOST, DOLT_MYSQL_HOST, SEEKDB_HOST, MO_HOST,
@@ -48,12 +54,7 @@
 # which layout ran (START ... (driver on <host>) / colocate_drivers=...).
 # DBFORK_SERVER_SSH=user@host (or DOLT_SSH, DOLT_MYSQL_SSH, SEEKDB_SSH,
 # MO_SSH, FILE_COPY_SSH per machine) lets the storage measurements run
-# du/df there (see docs/remote_servers.md). When the servers are
-# started here, DBFORK_BIND_HOST (default 127.0.0.1) is the address Doltgres
-# and Dolt bind to; use 0.0.0.0 to serve a driver on another machine.
-# file_copy and chronos share the PostgreSQL 18 server (PGSQL_* in .env,
-# cluster at $PGSQL_DATA_DIR/pgdata, run as the postgres user via sudo); it
-# is started once for both and stopped with pg_ctl after the last of them.
+# du/df there.
 #
 # Storage: every run records the backend's storage size at four workflow
 # points (after setup, after the workflow, after GC, after cleanup) and
@@ -73,16 +74,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
-# Export .env so backend host/ssh settings (DBFORK_SERVER_HOST, DOLT_HOST,
-# SEEKDB_SSH, ...) reach every adapter, not only the two that load it
-# themselves. Variables already set in the environment win.
-if [[ -f "$REPO/.env" ]]; then
-    while IFS= read -r line; do
-        [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
-        k=${line%%=*}; v=${line#*=}; v=${v%\"}; v=${v#\"}
-        [[ -n "${!k:-}" ]] || export "$k=$v"
-    done < "$REPO/.env"
-fi
+# Settings from <repo>/.env; the environment wins (scripts/load_env.sh).
+source "$REPO/scripts/load_env.sh"
 
 MINI=""
 MAX_RUNTIME_SEC=14400
@@ -140,15 +133,14 @@ log()   { echo "=== $* $(stamp)" | tee -a "$DRIVER"; }
 # Local servers
 # --------------------------------------------------------------------------
 
-# PostgreSQL 18 server shared by file_copy and chronos (settings from .env).
-envval() { local v; v=$(grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2-); echo "${v:-$2}"; }
+# PostgreSQL settings of file_copy and chronos (the defaults are the adapters').
+# A setting from the environment (which load_env.sh filled from .env), else the default.
+envval() { echo "${!1:-${2:-}}"; }
 PGSQL_HOST=$(envval PGSQL_HOST 127.0.0.1)
-PGSQL_PORT=$(envval PGSQL_PORT 5434)
-PGSQL_USER=$(envval PGSQL_USER postgres)
-PGSQL_PASSWORD=$(envval PGSQL_PASSWORD password)
-PGSQL_DATA_DIR=$(envval PGSQL_DATA_DIR /mnt/pgbench)
+PGSQL_PORT=${PGSQL_PORT:-5433}
+PGSQL_USER=${PGSQL_USER:-postgres}
+PGSQL_PASSWORD=${PGSQL_PASSWORD:-}
 SERVER_HOST=${DBFORK_SERVER_HOST:-$(envval DBFORK_SERVER_HOST 127.0.0.1)}
-BIND_HOST=${DBFORK_BIND_HOST:-127.0.0.1}
 export DBFORK_SERVER_HOST="$SERVER_HOST"
 [[ -n "${DBFORK_SERVER_SSH:-}" ]] || DBFORK_SERVER_SSH=$(envval DBFORK_SERVER_SSH "")
 [[ -n "$DBFORK_SERVER_SSH" ]] && export DBFORK_SERVER_SSH
@@ -169,27 +161,17 @@ host_of() {
 }
 is_local_host() { [[ "$1" == 127.0.0.1 || "$1" == localhost ]]; }
 backend_local() { is_local_host "$(host_of "$1")"; }
-PG_BIN=/usr/lib/postgresql/18/bin
-PG_DATA="$PGSQL_DATA_DIR/pgdata"
 
-# The server a backend runs on: itself, or pg18 for the two Postgres-based
-# backends; neon is remote.
-server_of() {
-    case "$1" in
-        file_copy|chronos) echo pg18 ;;
-        *)                 echo "$1" ;;
-    esac
-}
-
-# Port each local backend listens on; neon is remote.
+# Port each local backend's adapter connects to; neon is remote.
 port_of() {
     case "$1" in
-        dolt)              echo 5432 ;;
-        dolt_mysql)        echo 3306 ;;
-        seekdb)            echo 2881 ;;
-        matrixone)         echo 6001 ;;
-        file_copy|chronos) echo "$PGSQL_PORT" ;;
-        *)                 echo "" ;;
+        dolt)       echo "${DOLT_PORT:-5432}" ;;
+        dolt_mysql) echo "${DOLT_MYSQL_PORT:-3306}" ;;
+        seekdb)     echo "${SEEKDB_PORT:-2881}" ;;
+        matrixone)  echo "${MO_PORT:-6001}" ;;
+        file_copy)  echo "${FILE_COPY_PORT:-$PGSQL_PORT}" ;;
+        chronos)    echo "${CHRONOS_PORT:-$PGSQL_PORT}" ;;
+        *)          echo "" ;;
     esac
 }
 
@@ -202,118 +184,64 @@ listening() { backend_local "$1" || return 0; ss -ltn 2>/dev/null | grep -q ":$(
 probe() {
     case "$1" in
         dolt)
-            uv run python -c "import psycopg2; c=psycopg2.connect(host='$(host_of dolt)', port=5432, user='postgres', password='password', dbname='postgres', connect_timeout=5); c.cursor().execute('SELECT 1')" ;;
+            uv run python -c "import psycopg2; c=psycopg2.connect(host='$(host_of dolt)', port=$(port_of dolt), user='postgres', password='password', dbname='postgres', connect_timeout=5); c.cursor().execute('SELECT 1')" ;;
         dolt_mysql)
-            uv run python -c "import pymysql; pymysql.connect(host='$(host_of dolt_mysql)', port=3306, user='root', password='', connect_timeout=5).cursor().execute('SELECT 1')" ;;
+            uv run python -c "import pymysql; pymysql.connect(host='$(host_of dolt_mysql)', port=$(port_of dolt_mysql), user='root', password='', connect_timeout=5).cursor().execute('SELECT 1')" ;;
         seekdb)
-            uv run python -c "import pymysql; pymysql.connect(host='$(host_of seekdb)', port=2881, user='root', password='', connect_timeout=5).cursor().execute('SELECT 1')" ;;
+            uv run python -c "import pymysql; pymysql.connect(host='$(host_of seekdb)', port=$(port_of seekdb), user='root', password='', connect_timeout=5).cursor().execute('SELECT 1')" ;;
         matrixone)
-            uv run python -c "import pymysql; pymysql.connect(host='$(host_of matrixone)', port=6001, user='root', password='111', connect_timeout=5).cursor().execute('SELECT 1')" ;;
+            uv run python -c "import pymysql; pymysql.connect(host='$(host_of matrixone)', port=$(port_of matrixone), user='root', password='111', connect_timeout=5).cursor().execute('SELECT 1')" ;;
         file_copy|chronos)
-            PGHOST="$(host_of "$1")" PGPORT="$PGSQL_PORT" PGUSER="$PGSQL_USER" PGPASSWORD="$PGSQL_PASSWORD" \
+            PGHOST="$(host_of "$1")" PGPORT="$(port_of "$1")" PGUSER="$PGSQL_USER" PGPASSWORD="$PGSQL_PASSWORD" \
                 uv run python -c "import psycopg2; psycopg2.connect(dbname='postgres', connect_timeout=5).cursor().execute('SELECT 1')" ;;
         *) return 1 ;;
     esac
 } 2>/dev/null
 
-# Servers this script started: "<server>=<pid>" entries (see server_of).
+# Backends whose container this script started.
 STARTED=()
 
+# Start a backend's container (the server block of its system.json) and wait
+# until it serves.
 start_server() {
-    local b="$1" srv slog pid
-    srv=$(server_of "$b")
-    slog="$OUTROOT/logs/${srv}_server.log"
-    case "$srv" in
-        dolt)
-            # Doltgres 1.4.0 release binary; the bind address only comes
-            # from a config file.
-            printf 'listener:\n  host: %s\n  port: 5432\ndata_dir: %s\n' "$BIND_HOST" "$HOME/doltgres-1.4.0/databases" \
-                > "$HOME/doltgres-1.4.0/config.yaml"
-            (cd ~/doltgres-1.4.0 && exec ./dl/doltgresql-linux-amd64/bin/doltgres -config config.yaml) >> "$slog" 2>&1 &
-            pid=$! ;;
-        dolt_mysql)
-            (cd ~/dolt && exec ~/dolt/bin/dolt sql-server --host "$BIND_HOST" --port 3306 --data-dir ~/dolt/databases) >> "$slog" 2>&1 &
-            pid=$! ;;
-        seekdb)
-            # Daemonizes itself; its own log is ~/seekdb/log/seekdb.log and
-            # the pid lands in ~/seekdb/run/seekdb.pid.
-            (cd ~/seekdb && ./bin/seekdb) >> "$slog" 2>&1
-            sleep 2
-            pid=$(cat ~/seekdb/run/seekdb.pid 2>/dev/null || echo "") ;;
-        matrixone)
-            # Appends to the server's own log: never truncate it, it holds
-            # earlier runs' server-side history.
-            (cd ~/mo/matrixone && exec ./mo-service -launch ./etc/launch/launch.toml) >> ~/mo/mo-service.log 2>&1 &
-            pid=$! ;;
-        pg18)
-            # The cluster lives on a loop-mounted XFS image (reflink clones);
-            # re-mount it after a reboot. pg_ctl daemonizes; its own log is
-            # $PGSQL_DATA_DIR/pg.log and the pid is in postmaster.pid.
-            if ! mountpoint -q "$PGSQL_DATA_DIR" && [[ -f "$HOME/pgbench.img" ]]; then
-                log "MOUNTING $HOME/pgbench.img on $PGSQL_DATA_DIR"
-                sudo -n mount -o loop "$HOME/pgbench.img" "$PGSQL_DATA_DIR" >> "$slog" 2>&1
-            fi
-            sudo -n -u postgres "$PG_BIN/pg_ctl" -D "$PG_DATA" -l "$PGSQL_DATA_DIR/pg.log" -w start >> "$slog" 2>&1
-            pid=$(sudo -n head -1 "$PG_DATA/postmaster.pid" 2>/dev/null || echo "") ;;
-        *) return 1 ;;
-    esac
-    if [[ -z "$pid" ]]; then
-        log "FAILED to start $srv (no pid)"
+    local b="$1" slog i
+    slog="$OUTROOT/logs/${b}_server.log"
+    log "STARTING the $b container on :$(port_of "$b") (log: $slog)"
+    if ! uv run -q python -m dblib.systems.lifecycle "$b" install >> "$slog" 2>&1; then
+        log "FAILED to install $b (see $slog)"
         return 1
     fi
-    STARTED+=("$srv=$pid")
-    log "STARTED $srv server pid=$pid (log: $slog)"
-    local i
+    STARTED+=("$b")
+    if ! uv run -q python -m dblib.systems.lifecycle "$b" start >> "$slog" 2>&1; then
+        log "FAILED to start the $b container: $(tail -n 1 "$slog")"
+        return 1
+    fi
+    # check asks the server for its version: SeekDB and MatrixOne bootstrap
+    # for a while after binding.
     for i in $(seq 1 120); do
-        if listening "$b" && probe "$b"; then
-            log "READY $srv after ~$((i * 2))s"
+        if uv run -q python -m dblib.systems.lifecycle "$b" check >> "$slog" 2>&1; then
+            log "READY $b after ~$((i * 2))s"
             return 0
-        fi
-        if ! kill -0 "$pid" 2>/dev/null; then
-            log "FAILED $srv server exited during startup (see $slog)"
-            return 1
         fi
         sleep 2
     done
-    log "FAILED $srv server not ready after 240s"
+    log "FAILED $b container not ready after 240s (see $slog)"
     return 1
 }
 
-# Takes a server name (see server_of) and the pid recorded at start.
+# Takes a backend. The container is removed; its data stays in the
+# adapter's data directory.
 stop_server() {
-    local srv="$1" pid="$2" port
-    case "$srv" in
-        dolt)       port=5432 ;;
-        dolt_mysql) port=3306 ;;
-        seekdb)     port=2881 ;;
-        matrixone)  port=6001 ;;
-        pg18)       port=$PGSQL_PORT ;;
-    esac
-    log "STOPPING $srv server pid=$pid"
-    if [[ "$srv" == pg18 ]]; then
-        # A fast shutdown (TERM alone is a smart shutdown that waits for
-        # every session, and KILL would force crash recovery next time).
-        sudo -n -u postgres "$PG_BIN/pg_ctl" -D "$PG_DATA" -m fast -t 60 -w stop >> "$OUTROOT/logs/pg18_server.log" 2>&1 \
-            && log "STOPPED $srv" || log "FAILED to stop $srv (see logs/pg18_server.log)"
-        return 0
-    fi
-    kill -TERM "$pid" 2>/dev/null
-    local i
-    for i in $(seq 1 60); do
-        if ! kill -0 "$pid" 2>/dev/null && ! ss -ltn 2>/dev/null | grep -q ":${port} "; then
-            log "STOPPED $srv"
-            return 0
-        fi
-        sleep 1
-    done
-    log "KILLING $srv (did not stop in 60s)"
-    kill -KILL "$pid" 2>/dev/null
+    local b="$1"
+    log "STOPPING the $b container"
+    uv run -q python -m dblib.systems.lifecycle "$b" stop >> "$OUTROOT/logs/${b}_server.log" 2>&1 \
+        && log "STOPPED $b" || log "FAILED to stop $b (see logs/${b}_server.log)"
 }
 
 stop_started() {
-    local entry
-    for entry in "${STARTED[@]+"${STARTED[@]}"}"; do
-        stop_server "${entry%%=*}" "${entry##*=}"
+    local b
+    for b in "${STARTED[@]+"${STARTED[@]}"}"; do
+        stop_server "$b"
     done
     STARTED=()
 }
@@ -329,7 +257,7 @@ ensure_backend() {
     fi
     if listening "$b"; then
         if probe "$b"; then
-            log "USING running $(server_of "$b") server on $(host_of "$b"):$(port_of "$b") (left running at the end)"
+            log "USING running $b server on $(host_of "$b"):$(port_of "$b") (left running at the end)"
             return 0
         fi
         log "SKIP $b: $(host_of "$b"):$(port_of "$b") is open but a query failed"
@@ -398,22 +326,14 @@ for idx in "${!BACKENDS[@]}"; do
     b="${BACKENDS[$idx]}"
     ensure_backend "$b" || continue
     run_scenarios "$b"
-    # Stop the server this script started for this backend, unless a later
-    # backend in the list runs on the same server (file_copy and chronos).
-    srv=$(server_of "$b")
-    still_needed=false
-    for later in "${BACKENDS[@]:idx+1}"; do
-        [[ "$(server_of "$later")" == "$srv" ]] && still_needed=true
+    # Stop the container this script started for this backend.
+    for i in "${!STARTED[@]}"; do
+        if [[ "${STARTED[$i]}" == "$b" ]]; then
+            stop_server "$b"
+            unset 'STARTED[i]'
+        fi
     done
-    if ! $still_needed; then
-        for i in "${!STARTED[@]}"; do
-            if [[ "${STARTED[$i]%%=*}" == "$srv" ]]; then
-                stop_server "$srv" "${STARTED[$i]##*=}"
-                unset 'STARTED[i]'
-            fi
-        done
-        STARTED=("${STARTED[@]+"${STARTED[@]}"}")
-    fi
+    STARTED=("${STARTED[@]+"${STARTED[@]}"}")
 done
 log "ALL DONE"
 

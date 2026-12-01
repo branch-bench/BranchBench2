@@ -1,6 +1,5 @@
 # Example scenario (macrobench/scenarios/template.py), smoke size.
 run_id: "macro_example_mini_dolt"
-backend: DOLT
 database_setup { db_name: "macro_example_mini" cleanup: true generated {} }
 schema { base: NO_BASE }
 workload {

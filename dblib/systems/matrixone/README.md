@@ -1,18 +1,21 @@
 # MatrixOne backend — `matrixone`
 
-The adapter lives in the engine at `dblib/systems/matrixone/adapter.py`. Its database lifecycle is in `dblib/systems/matrixone/connector.py`. This folder holds system metadata, server scripts, and deployment notes.
+This package contains the MatrixOne adapter, connector and metadata.
 
-Runs against MatrixOne (MySQL-compatible, port 6001). Build it from source
-(`make build` in a checkout of https://github.com/matrixorigin/matrixone, Go
-1.26+ and cmake needed; v4.2.5 was used here) and start it with
-`./mo-service -launch ./etc/launch/launch.toml`, or run the
-`matrixorigin/matrixone` image. On Linux x86_64, `install` downloads the
-v4.2.5 release archive into `~/mo/matrixone`.
+Runs against MatrixOne (MySQL-compatible). Its server is the
+`matrixorigin/matrixone:4.2.5` container in `system.json`, started with the
+image's standalone launch configuration (`/etc/launch/launch.toml`):
+
+```bash
+uv run python -m dblib.systems.lifecycle matrixone start --wait   # stop: ... matrixone stop
+```
+
+The launch configuration fixes the port at 6001.
 Connection settings come from `MO_HOST`
 (default `127.0.0.1`), `MO_PORT` (`6001`), `MO_USER` (`root`) and
 `MO_PASSWORD` (`111`, the standalone default). Storage is measured on the
 server's data directory, `MO_DATA_DIR` (default `~/mo/matrixone/mo-data`),
-which covers the whole server.
+which the container mounts and which covers the whole server.
 
 MatrixOne ships "git for data" primitives: database and table branches with
 recorded lineage (`DATA BRANCH CREATE DATABASE ... FROM ... {snapshot}`), a
@@ -55,7 +58,7 @@ same summary for the report):
 - `reset()` (simulated): `DATA BRANCH DIFF` of the head against the commit's
   snapshot, undone with SQL (rows added since are deleted, rows changed or
   deleted put back, tables and columns created since dropped). The native
-  `RESTORE DATABASE <branch> {snapshot}` (`MO_NATIVE_RESET=1`) does it in
+  `RESTORE DATABASE <branch> {snapshot}` (under `DBFORK_NATIVE_ONLY=1`) does it in
   one statement but gives the tables new identities, and later lineage
   diffs across that edge report updated rows as inserted on both sides,
   which broke the rebase of reset batches in S6. A commit inherited from

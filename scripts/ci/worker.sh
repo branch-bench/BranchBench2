@@ -51,7 +51,8 @@ as_ubuntu env -C "$repo" uv sync --frozen
 # The data volume holds the database and nothing else. It is the first disk
 # that is not the root disk and holds no mounted file system. It becomes XFS
 # with reflink, mounted at the data directory that the connector of the system
-# reports. A new system therefore needs no setting here.
+# reports, which is also the directory its server's container mounts. A new
+# system therefore needs no setting here.
 data_dir="$(as_ubuntu env -C "$repo" uv run --frozen python -c \
     'import sys; from dblib.connector import load_connector; print(load_connector(sys.argv[1]).scope()["data_dir"])' \
     "$SYSTEM" | tail -n1)"

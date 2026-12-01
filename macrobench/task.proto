@@ -13,27 +13,14 @@ package macrobench;
 //                        (how much SQL each exec() step issues, how much
 //                        concurrent spine traffic there is).
 //
-// The CLI provisions the database using backend and database_setup.
+// The CLI provisions the database on the system named by --backend, using
+// database_setup.
 // Embedding applications can supply a dblib.target.PreparedTarget instead.
 // These setup fields are not part of a workload's identity.
 //
 // Each scenario ships two textprotos in macrobench/configs: <name>.textproto
 // with the paper's parameters and <name>_mini.textproto for smoke runs.
 // ============================================================================
-
-// Built-in integrations selectable by the CLI. New integrations also work
-// via --backend without adding an enum value.
-enum Backend {
-    NEON = 0;
-    DOLT = 1;
-    XATA = 3;
-    FILE_COPY = 4;
-    DOLT_MYSQL = 7;
-    SEEKDB = 8;
-    MATRIXONE = 9;
-    CHRONOS = 10;
-    BAUPLAN = 11;
-}
 
 // ---------------------------------------------------------------------------
 // Database setup for the CLI. Existing databases skip schema and seed data.
@@ -318,7 +305,10 @@ message Invariants {
 // Top-level macrobenchmark configuration
 message MacroBenchConfig {
     string run_id = 1;
-    optional Backend backend = 2;  // Presence prevents an implicit NEON default.
+    // The system is not part of a config: the CLI takes it as --backend
+    // (a key under dblib/systems/). Field 2 named it until 0.2.
+    reserved 2;
+    reserved "backend";
     DatabaseSetup database_setup = 3;
     SchemaConfig schema = 4;
     Workload workload = 5;

@@ -34,27 +34,32 @@ panel's Pareto frontier. No system is best on all three.
 
 ## Quick start
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Docker (with Compose).
+Requirements: [uv](https://docs.astral.sh/uv/) and Docker (your user must be able to run `docker`).
 
 ```bash
 # 1. Python 3.13 and the dependencies, into .venv (compiles the .proto files)
 uv sync          # add --extra chronos for Chronos, --extra plotting for the plots, --extra mcp for the MCP server
 
-# 2. A server to run against (Doltgres here; see docker-compose.yml for the others)
-docker compose up -d --wait doltgres
+# 2. A server to run against: Doltgres in its container (guides/backends.md has the others)
+uv run python -m dblib.systems.lifecycle dolt start --wait
 
 # 3. A small run of one scenario: S2 (context management) on Doltgres
 ./scripts/run_macrobench.sh --mini --outdir run_stats context_mgmt dolt
 
 # 4. The offline tests (an in-memory fake backend, no server needed)
 uv run pytest tests/test_db_api.py tests/test_scenarios.py tests/test_scenario_params.py tests/test_macrobench.py
+
+# When done: stop the server (its data directory stays)
+uv run python -m dblib.systems.lifecycle dolt stop
 ```
 
 Step 3 prints the checks and writes two files to `run_stats/`: a parquet
 file with one row per operation, and `<run_id>_e2e_stats.json` with the
 run's status, which operations the backend supports, the invariant results
 and the scenario's metrics. A full-size run drops `--mini`;
-`./scripts/run_macro_all.sh` runs every scenario on every backend. The
+`./scripts/run_macro_all.sh dolt dolt_mysql seekdb matrixone` runs every
+scenario on those backends, starting each one's container as needed
+([guides/macrobench.md](guides/macrobench.md#running)). The
 runner can also be called directly, naming the backend and a disposable
 database:
 
@@ -96,8 +101,8 @@ records it.
 | [guides/macrobench.md](guides/macrobench.md) | The six scenarios, their configuration and intensity knobs, running them, storage measurement |
 | [guides/adding_a_scenario.md](guides/adding_a_scenario.md) | Writing a new scenario: the class, its parameters and checks, tables, configs, tests |
 | [guides/agents.md](guides/agents.md) | Running an LLM agent on a branchable database: the tools, guardrails, and the MCP server |
-| [guides/microbench.md](guides/microbench.md) | The per-operation microbenchmark, the single-operation runner and the latency/throughput scripts |
-| [guides/backends.md](guides/backends.md) | Every backend, what it supports, Docker Compose, environment variables; each system's own README has its setup |
+| [guides/microbench.md](guides/microbench.md) | The branch-operation microbenchmark, the runner for data and schema operations, and the latency/throughput scripts |
+| [guides/backends.md](guides/backends.md) | Every backend, what it supports, starting its server, environment variables; each system's own README has its details |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Adding a database system, a scenario or an agent workflow |
 | [scripts/ci/README.md](scripts/ci/README.md) | Benchmark runs on EC2 and publication |
 
@@ -105,13 +110,12 @@ records it.
 
 ```
 dblib/              # the git-like API (db_api.py), prepared targets, connectors, result collection
-dblib/systems/      # one package per database: adapter, connector, metadata, README, server scripts
+dblib/systems/      # one package per database: adapter, connector, metadata (incl. its server's container), README
 macrobench/         # the scenarios (scenarios/, incl. template.py), their configs, schema and data generators, the runner
-microbench/         # the per-operation microbenchmark (verbs/), the single-operation runner
+microbench/         # the branch-operation microbenchmark (verbs/), the runner for data and schema operations
 scripts/            # entry points (run_*.sh) and plotting/ (optional extra: plotting)
 scripts/ci/         # the benchmark workflow: EC2 launch, measurement entry point, result upload
 db_setup/           # the CH-benCHmark schema and seed dataset, plus loader scripts
-compose/            # files the Docker Compose services mount
 guides/             # the documentation above
 tests/              # offline tests (fake backend) and live tests per backend
 util/               # shared helpers

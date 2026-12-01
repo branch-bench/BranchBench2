@@ -11,7 +11,8 @@ scenario, and writes the operation rows to parquet plus an e2e stats JSON
 with the support summary, the invariant results, the logical work counters
 and the scenario's own metrics. Deleting the database is the embedding
 application's job, so the last storage point is taken after gc. The CLI
-prepares its own database from backend and database_setup in the config.
+prepares its own database on the system named by --backend, from
+database_setup in the config.
 Existing databases skip schema and seed initialization. SQL dumps retain
 the original behavior: load the dump, then apply schema and seed data.
 """
@@ -199,7 +200,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run a macrobenchmark scenario.")
     parser.add_argument("--config", required=True, help="MacroBenchConfig textproto")
     parser.add_argument("--outdir", default="/tmp/run_stats", help="parquet/json output dir")
-    parser.add_argument("--backend", help="Database integration (overrides the config backend)")
+    parser.add_argument("--backend", help="The system to run on: a key under dblib/systems/ (required by the CLI)")
     parser.add_argument("--db-name", help="Database name (overrides database_setup.db_name)")
     parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--measure-storage", action="store_true",
@@ -504,7 +505,9 @@ def _run(args: argparse.Namespace, config: tp.MacroBenchConfig, params, *,
 def main(argv: list[str] | None = None) -> dict:
     """Prepare the configured database, run the scenario, and clean up."""
     args, config, params = _load_args(argv)
-    backend = args.backend or tp.Backend.Name(config.backend)
+    if not args.backend:
+        _argument_parser().error("--backend is required (a key under dblib/systems/, e.g. dolt)")
+    backend = args.backend
     if args.db_name is not None:
         config.database_setup.db_name = args.db_name
     connector, database, target = prepare_database(

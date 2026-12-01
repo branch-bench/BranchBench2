@@ -11,17 +11,18 @@ benchmarks' result format.
 
 ## Quick start
 
-**1. Install, and start a database server** (Doltgres here; `dolt`,
-`matrixone`, `seekdb` and `chronos-postgres` work the same way):
+**1. Install, and start a database server** in its container (Doltgres
+here, backend key `dolt`; `dolt_mysql`, `matrixone`, `seekdb` and `chronos`
+work the same way, see [backends.md](backends.md#starting-a-server)):
 
 ```bash
 uv sync --extra mcp                     # add --extra chronos for Chronos
-docker compose up -d --wait doltgres
+uv run python -m dblib.systems.lifecycle dolt start --wait
 ```
 
-Connection settings come from the process environment, not from files. The
-compose servers work with the defaults; Chronos also needs
-`export PGSQL_USER=postgres`, and Neon `export NEON_API_KEY_ORG=...`
+Connection settings come from the process environment, not from files. A
+server started this way works with the defaults; Neon needs
+`export NEON_API_KEY_ORG=...`
 ([backends.md](backends.md#environment-variables)).
 
 **2. Create and seed the database** with your own setup code, through the
@@ -212,9 +213,10 @@ Python that calls the tools) need a sandbox, which comes with the agent's
 own runtime. The guardrails hold only if the tools are that sandbox's one
 way to the database: run the tool server (the MCP server, or your process
 holding `AgentTools`) outside the sandbox, and give the sandbox none of the
-database's connection settings, no network route to its port (the local
-servers listen on `127.0.0.1`, mostly without a password), none of its data
-files, and no Docker socket.
+database's connection settings, no network route to its port (the servers
+accept the adapters' default credentials, mostly without a password, and
+some listen on every interface), none of its data files, and no Docker
+socket.
 
 ## From Python
 

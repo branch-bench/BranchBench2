@@ -36,16 +36,8 @@
 {
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-# Export .env so backend host/ssh settings (DBFORK_SERVER_HOST, DOLT_HOST,
-# SEEKDB_SSH, ...) reach every adapter, not only the two that load it
-# themselves. Variables already set in the environment win.
-if [[ -f "$REPO/.env" ]]; then
-    while IFS= read -r line; do
-        [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
-        k=${line%%=*}; v=${line#*=}; v=${v%\"}; v=${v#\"}
-        [[ -n "${!k:-}" ]] || export "$k=$v"
-    done < "$REPO/.env"
-fi
+# Settings from <repo>/.env; the environment wins (scripts/load_env.sh).
+source "$REPO/scripts/load_env.sh"
 
 MINI=false
 MEASURE_STORAGE=false
@@ -98,7 +90,6 @@ if ! echo "$VALID_BACKENDS" | grep -qw "$BACKEND"; then
     exit 1
 fi
 
-BACKEND_UPPER=$(echo "$BACKEND" | tr '[:lower:]' '[:upper:]')
 if $MINI; then
     SUFFIX="_mini"
 else
@@ -114,7 +105,9 @@ fi
 TMP_CONFIG=$(mktemp /tmp/macrobench_$$_XXXXXX)
 trap 'rm -f "$TMP_CONFIG"' EXIT
 
-SED_ARGS=(-e "s|^run_id:.*|run_id: \"${RUN_ID}\"|" -e "s|^backend:.*|backend: ${BACKEND_UPPER}|")
+# The backend goes to the runner as --backend, so any system under
+# dblib/systems/ works without naming it in the config.
+SED_ARGS=(-e "s|^run_id:.*|run_id: \"${RUN_ID}\"|")
 if [[ -n "$SCALE" ]]; then
     SED_ARGS+=(-e "s|scale_factor: [0-9]*|scale_factor: ${SCALE}|")
 fi
@@ -143,7 +136,7 @@ fi
 
 echo "=== Macrobench Run ==="
 echo "  Scenario:  $SCENARIO${SUFFIX}"
-echo "  Backend:   $BACKEND_UPPER"
+echo "  Backend:   $BACKEND"
 echo "  Scale:     ${SCALE:-config default}"
 echo "  Intensity: branch x${BRANCH_INTENSITY:-1} data x${DATA_INTENSITY:-1}"
 echo "  Run ID:    $RUN_ID"
@@ -167,7 +160,7 @@ if $NATIVE_ONLY; then
     export DBFORK_NATIVE_ONLY=1
     echo "Native-only mode: simulated operations run as unsupported (the run ends at the first one)"
 fi
-PYTHONUNBUFFERED=1 uv run python -m macrobench.runner \
+PYTHONUNBUFFERED=1 uv run python -m macrobench.runner --backend "$BACKEND" \
     --config "$TMP_CONFIG" \
     --outdir "$OUTDIR" \
     --max-runtime-sec "$MAX_RUNTIME_SEC" \

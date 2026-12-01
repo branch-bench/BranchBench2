@@ -24,12 +24,22 @@ dblib/systems/<system>/
 └── README.md
 ```
 
-These four files are all the engine needs: every command (`macrobench.runner`,
-`microbench.verbs`, `microbench.runner2`, `dblib.open_backend()`, the agent
-tools and the MCP server) runs on the system against a server you start
-yourself. To be benchmarked on the leaderboard, a self-hosted system also
-says how its server runs (step 3), usually as a container image in
-`system.json`.
+What each file is for:
+
+| File | Needed for |
+|---|---|
+| `__init__.py`, `adapter.py`, `connector.py` | Running any benchmark or agent tool on the system, against a server you start yourself |
+| `system.json`, `README.md` | Listing the system in the catalog |
+| a `server` block in `system.json` (step 3) | Letting the benchmark start the server itself, which the leaderboard requires |
+
+Run a new system with `python -m macrobench.runner --backend <system>`; it
+needs no other change.
+
+The shell wrappers only accept the backends they list. To use them with a
+new system, also add it to:
+
+1. `VALID_BACKENDS` in `scripts/run_macrobench.sh`;
+2. `port_of` and `probe` in `scripts/run_macro_all.sh`.
 
 ### 1. The adapter
 
@@ -46,8 +56,7 @@ plus `_connect_impl` (switch the connection to a branch) and
   hide a missing operation.
 - Reuse `dblib/mysql_common.py`, `dblib/pg_merge.py` and `dblib/util.py`
   where they fit. A system that speaks an existing protocol can often
-  subclass that protocol's adapter (`dblib/systems/ik_db_test/` reuses Dolt's
-  under its own name).
+  subclass that protocol's adapter and connector.
 
 ### 2. The connector
 
@@ -60,9 +69,16 @@ Start from a working connector for the same protocol. It supplies:
   adapter per worker;
 - `delete(db)` and `exists(db)`: delete everything named after the run, and
   check that it is gone;
-- `version()` (also how the lifecycle checks the server is ready), `scope()`
-  (the connection scope, without secrets), and `preflight()` for hosted
-  accounts.
+- `version()` (also how the lifecycle checks the server is ready), and
+  `preflight()` for hosted accounts;
+- `scope()`: the connection scope, without secrets. For a self-hosted
+  system it has `host`, `port` and `data_dir`. The lifecycle starts the
+  server's container on that port with that directory mounted, and the
+  benchmark workflow puts its data volume there, so it is the one place
+  that says where the server listens and stores data;
+- the class attributes `environment` (prefixes of the environment variables
+  the adapter reads, such as `("DOLT_",)`; the benchmark workflow passes on
+  only those), `needs_psql`, and `version_sql`.
 
 Validate database identifiers before using them in provider calls, read
 credentials from the process environment only, and keep cleanup errors
@@ -72,19 +88,17 @@ visible.
 
 ```json
 {
-  "system": "IK-DB-test",
+  "system": "Dolt",
   "proprietary": "no",
   "hosted": "no",
   "tuned": "no",
-  "tags": ["MySQL protocol", "Git-style branches"],
+  "tags": ["Go", "MySQL protocol", "Git-style branches"],
   "requirements": "Docker; the server is the dolthub/dolt-sql-server image.",
   "credentials": [],
   "server": {
     "image": "dolthub/dolt-sql-server:2.4.2",
-    "command": ["sh", "-c", "... exec dolt sql-server --host 127.0.0.1 --port {port} --data-dir /var/lib/dolt"],
-    "port": 3306,
-    "port_env": "DOLT_MYSQL_PORT",
-    "data": {"path": "/var/lib/dolt", "env": "DOLT_MYSQL_DATA_DIR"},
+    "command": ["sh", "-c", "... exec dolt sql-server --host {host} --port {port} --data-dir /var/lib/dolt"],
+    "data": {"path": "/var/lib/dolt"},
     "env": {"HOME": "/tmp"}
   }
 }
@@ -94,31 +108,37 @@ The metadata fields are required. `hosted` is `yes` for a service reached
 over the network with credentials (list their environment variables in
 `credentials`), `no` for a server the benchmark machine runs.
 
-For a self-hosted system, the optional `server` block is the container that
-runs its server. `python -m dblib.systems.lifecycle <system> start|check|stop`
-runs it, and so does the leaderboard:
+For a self-hosted system, the `server` block is the container that runs its
+server. `python -m dblib.systems.lifecycle <system> start|check|stop` runs
+it, and so do the benchmark workflow and the leaderboard:
 
 | Field | |
 |---|---|
 | `image` | required; pinned to a tag or digest |
-| `port` | required; where the adapter connects |
-| `port_env` | the variable the adapter reads its port from; when set, the server listens there instead, as `{port}` in `command` |
 | `command` | replaces the image's entrypoint |
-| `data` | the data directory in the container (`path`) and the variable the adapter measures storage in (`env`); that host directory is mounted there |
+| `args` | passed to the image's entrypoint instead (give `command` or `args`, not both) |
+| `data` | `path`: where the connector's data directory (`scope()["data_dir"]`) is mounted in the container. `"filesystem": "reflink"`: `start` fails unless that directory can clone files (XFS with reflink, or btrfs) |
 | `env` | fixed variables in the container |
 | `user` | `host` (default: files belong to the benchmark user) or `root` |
+| `resources` | container limits, each optional: `memory` and `shm_size` (such as `"8g"`), `cpus`, `nofile` (open files) |
+
+In `command`, `args` and `env` values, `{port}` is the port the connector
+reports and `{host}` the address to bind (`DBFORK_BIND_HOST`, default
+127.0.0.1). The server must listen on that port and keep its data under
+`data.path`.
 
 The container runs with host networking (port mapping measured about 7%
-slower per operation; host networking matched a native server), no resource
-limits and capped logs. Readiness is the connector's `version()`, so there
-is no check to write.
+slower per operation; host networking matched a server process on the
+host), no limits beyond `resources`, and capped logs. Readiness is the
+connector's `version()`, so there is no check to write.
 
-A server that cannot run in a container (`file_copy` needs PostgreSQL on a
-reflink filesystem) ships `start`, `check` and `stop` scripts instead, plus
-an optional `install`; see `dblib/systems/dolt_mysql/` for the conventions
-(`$DBFORK_STATE_DIR/<system>.pid`, stop only what start launched). Give one
-or the other, not both. A system with neither still works with every engine
-command, but the leaderboard cannot run it.
+Scripts that install or start a server on the host are not supported: the
+container is the one way a server is started, so a result names the exact
+image that produced it. The one script a package may add is `install`, for
+something the driver needs on the host (Chronos builds its client library
+there); it runs after the image is pulled. A self-hosted system without a
+`server` block still works with every engine command against a server you
+start yourself, but the leaderboard cannot run it.
 
 ### 4. Check it
 
@@ -129,7 +149,7 @@ can create billable resources separate.
 ```bash
 uv sync
 uv run python -m pytest tests/test_systems.py tests/test_runners.py
-uv run python -m dblib.systems.lifecycle <system> start        # a server block or scripts
+uv run python -m dblib.systems.lifecycle <system> start --wait # the server block's container
 uv run python -m macrobench.runner --config macrobench/configs/context_mgmt_mini.textproto \
     --backend <system> --db-name scratch_s2 --outdir run_stats/check
 uv run python -m dblib.systems.lifecycle <system> stop

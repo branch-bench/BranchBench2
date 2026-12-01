@@ -122,8 +122,7 @@ diffs and rebases match rows by key.
 
 ```
 # macrobench/configs/review_mini.textproto
-run_id: "macro_review_mini_dolt"          # run_macrobench.sh rewrites run_id and backend
-backend: DOLT
+run_id: "macro_review_mini_dolt"          # run_macrobench.sh rewrites run_id
 database_setup { db_name: "macro_review_mini" cleanup: true generated {} }
 schema { base: NO_BASE }
 workload {
@@ -154,5 +153,5 @@ with tiny CH-benCHmark data and one worker. It requires:
 The fake backend has no merge, rebase or revert. A scenario that uses
 them must end at that operation as unsupported: add its key to
 `NEEDS_MERGE` in `tests/test_scenarios.py`. Then run the mini config on a
-real backend (e.g. the Docker Compose Doltgres) and check the log for
+real backend (e.g. Doltgres: `python -m dblib.systems.lifecycle dolt start --wait`) and check the log for
 `Invariants: N passed, 0 failed`.

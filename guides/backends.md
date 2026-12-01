@@ -5,36 +5,36 @@ Each backend is a package in `dblib/systems/<key>/`: an adapter
 [api.md](api.md) on one system's branching primitives), a connector
 (`connector.py`, which creates, loads and deletes the benchmark database),
 `system.json` metadata, and a README with the system's setup and how each
-operation is implemented. A self-hosted system may also say how its server
-runs: a container image in `system.json` (the `server` block) or `start`,
-`check` and `stop` scripts. [CONTRIBUTING.md](../CONTRIBUTING.md) describes
-how to add one.
+operation is implemented. A self-hosted system also says how its server
+runs: a container image in `system.json` (the `server` block), which
+`python -m dblib.systems.lifecycle` starts. [CONTRIBUTING.md](../CONTRIBUTING.md)
+describes how to add one.
 
 The adapter reports, per operation, whether it is **native** (the system's
 own primitive), **composed** (several native primitives driven by the
 adapter) or **simulated** (the adapter builds it from SQL). A run with
-`DBFORK_NATIVE_ONLY=1` treats every simulated operation as unsupported.
+`DBFORK_NATIVE_ONLY=1` treats every simulated or composed operation as unsupported.
 
 | Backend key | System | In the paper | Server | Setup and details |
 |---|---|---|---|---|
-| `dolt` | Doltgres (Dolt, PostgreSQL protocol) | yes | container (`doltgres`) or `start` | [README](../dblib/systems/dolt/README.md) |
-| `dolt_mysql` | Dolt (MySQL protocol) | yes | container (`dolt`) or `start` | [README](../dblib/systems/dolt_mysql/README.md) |
-| `matrixone` | MatrixOne | yes | container (`matrixone`) or `start` | [README](../dblib/systems/matrixone/README.md) |
-| `seekdb` | SeekDB (OceanBase) | yes | container (`seekdb`) or `start` | [README](../dblib/systems/seekdb/README.md) |
-| `chronos` | Chronos (Python library over PostgreSQL) | yes | container (`chronos-postgres`) or `start`, plus `uv sync --extra chronos` | [README](../dblib/systems/chronos/README.md) |
+| `dolt` | Doltgres (Dolt, PostgreSQL protocol) | yes | container, `dolthub/doltgresql:1.5.0` | [README](../dblib/systems/dolt/README.md) |
+| `dolt_mysql` | Dolt (MySQL protocol) | yes | container, `dolthub/dolt-sql-server:2.4.2` | [README](../dblib/systems/dolt_mysql/README.md) |
+| `matrixone` | MatrixOne | yes | container, `matrixorigin/matrixone:4.2.5` | [README](../dblib/systems/matrixone/README.md) |
+| `seekdb` | SeekDB (OceanBase) | yes | container, `oceanbase/seekdb:1.4.0` | [README](../dblib/systems/seekdb/README.md) |
+| `chronos` | Chronos (Python library over PostgreSQL) | yes | container, `postgres:18.6`, plus the library (`uv sync --extra chronos`) | [README](../dblib/systems/chronos/README.md) |
 | `neon` | Neon | yes | hosted (API key) | [README](../dblib/systems/neon/README.md) |
-| `file_copy` | PostgreSQL 18 `CREATE DATABASE ... STRATEGY FILE_COPY` | yes (baseline) | PostgreSQL 18 on a reflink filesystem | [README](../dblib/systems/file_copy/README.md) |
+| `file_copy` | PostgreSQL 18 `CREATE DATABASE ... STRATEGY FILE_COPY` | yes (baseline) | container, `postgres:18.6`, data directory on a filesystem that can clone files | [README](../dblib/systems/file_copy/README.md) |
 | `bauplan` | Bauplan | no | hosted (API key) | [README](../dblib/systems/bauplan/README.md) |
 | `xata` | Xata | experimental, not officially supported | hosted | [README](../dblib/systems/xata/README.md) |
-| `terminusdb` | TerminusDB | experimental, not officially supported (microbenchmark only) | container or binary | [README](../dblib/systems/terminusdb/README.md) |
-| `ik_db`, `ik_db_test`, `tiger` | leaderboard demonstration and mock entries | no | | READMEs in `dblib/systems/` |
+| `terminusdb` | TerminusDB | experimental, not officially supported (microbenchmark only) | started by hand | [README](../dblib/systems/terminusdb/README.md) |
+| `tiger` | leaderboard metadata-only entry (no adapter) | no | | [README](../dblib/systems/tiger/README.md) |
 
 What each backend supports:
 
 | Backend | branch | commit/diff/log | merge | rebase/revert | reset | delete | commit refs | multi-branch exec | exec_async |
 |---------|--------|-----------------|-------|---------------|-------|--------|-------------|-------------------|------------|
 | `dolt`, `dolt_mysql` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
-| `neon` | yes | yes (LSN + log table) | yes (SQL three-way over postgres_fdw) | yes | yes (restore to LSN) | yes | yes | per-ref fallback | yes |
+| `neon` | yes | yes (LSN + log table) | yes (SQL three-way over postgres_fdw) | yes | yes (restore to LSN) | yes | yes | no (scenarios fall back to one exec per ref) | yes |
 | `xata` (experimental) | yes | | | | | yes | | | yes |
 | `seekdb` | yes | yes (SCN snapshots) | yes (SQL three-way) | yes | yes | yes | yes | yes | yes |
 | `matrixone` | yes | yes (snapshots) | yes (DATA BRANCH MERGE) | yes | yes (diff-driven) | yes | yes | yes | yes |
@@ -43,51 +43,75 @@ What each backend supports:
 | `chronos` | yes (interval fork, metadata only) | yes (checkpoint + log table; diff as SQL over the interval tables) | yes (three-way over Chronos diffs) | yes | yes (diff-driven) | yes (deferred while children live) | yes (checkpoints) | yes (interval views) | |
 | `terminusdb` (experimental, microbench only) | yes | commit: reads the head (every write commits); diff, log: yes | yes (`apply` of the diff since the common ancestor) | rebase: yes; revert: `apply` of the inverse diff | yes | yes | yes | | |
 
-## Servers with Docker Compose
+## Starting a server
 
-`docker-compose.yml` runs the servers that work in containers, at the
-versions the paper evaluated:
-
-```bash
-docker compose up -d --wait doltgres      # or: dolt, matrixone, seekdb, chronos-postgres
-docker compose up -d --wait               # all five
-docker compose down                       # stop; data stays in ./compose-data
-```
-
-Ports match the adapters' defaults, so nothing else needs configuring when
-the benchmark runs on the same host, except `PGSQL_USER=postgres` for
-Chronos (the adapter defaults to the user that `dblib/systems/chronos/start`
-runs PostgreSQL as). Override a host port
-with `DOLTGRES_HOST_PORT`, `DOLT_HOST_PORT`, `MATRIXONE_HOST_PORT`,
-`SEEKDB_HOST_PORT` or `CHRONOS_HOST_PORT` (and point the adapter at it, e.g.
-`DOLT_PORT`), and a version with `DOLTGRES_VERSION`, `DOLT_VERSION`,
-`MATRIXONE_VERSION`, `SEEKDB_VERSION` or `CHRONOS_PG_VERSION`. To measure
-storage, set the backend's data-directory variable to the bind mount (see
-[Environment variables](#environment-variables)). The data files are owned by root inside
-the containers; remove them with
-`docker run --rm -v "$PWD/compose-data:/d" postgres:18.6 sh -c 'rm -rf /d/*'`
-or `sudo rm -rf compose-data`.
-
-The SeekDB service sets `undo_retention = 86400` on first start
-(`compose/seekdb-init/`), and the Chronos PostgreSQL runs with
-`max_locks_per_transaction = 1024`; both are needed for full-size runs.
-
-Each self-hosted system's lifecycle is the other way to run its server:
+Every self-hosted backend's server runs in its own container, the one its
+`system.json` names. The only requirement is Docker (the user running the
+benchmark must be able to run `docker`):
 
 ```bash
-uv run python -m dblib.systems.lifecycle <key> start     # also: check, stop, status
+uv run python -m dblib.systems.lifecycle dolt start --wait   # pulls the image, starts it, waits until it answers
+uv run python -m dblib.systems.lifecycle dolt status
+uv run python -m dblib.systems.lifecycle dolt stop           # the data directory stays
 ```
 
-runs its `server` container (with host networking, the data directory
-bind-mounted from the host) or its `start`/`check`/`stop` scripts, keeping
-the PID and logs in `DBFORK_STATE_DIR`.
+The keys are `dolt`, `dolt_mysql`, `matrixone`, `seekdb`, `chronos` and
+`file_copy`. `install`
+pulls the image without starting it; for Chronos it also builds the Chronos
+library the driver imports. The steps are `install`, `start`, `check`, `stop`
+and `status`.
+
+How the container runs:
+
+- **Port and data directory are the adapter's.** The server listens on the
+  port the adapter connects to and keeps its data in the directory the
+  adapter measures storage in (the `*_PORT` and `*_DATA_DIR` variables
+  [below](#environment-variables), with their defaults). There is nothing
+  else to set for storage measurement.
+- **Host networking, no port mapping**, so a benchmark sees the same network
+  path as with a server process on the host. The server binds 127.0.0.1;
+  set `DBFORK_BIND_HOST=0.0.0.0` to serve a driver on another machine.
+- **Your user owns the data.** The container runs as the calling user, so
+  the data directory can be inspected and removed without `sudo`.
+- **No CPU or memory limit** unless the system's `server.resources` sets one
+  ([CONTRIBUTING.md](../CONTRIBUTING.md)). The PID is kept in
+  `DBFORK_STATE_DIR`; `docker logs branchbench-<key>` shows the server log.
+
+Two backends need more than Docker:
+
+- **`file_copy`** clones databases as files, so its data directory
+  (`PGSQL_DATA_DIR`) must be on a filesystem that can clone files: XFS with
+  reflink, or btrfs. `start` checks this and refuses otherwise; the system's
+  [README](../dblib/systems/file_copy/README.md) shows how to make such a
+  volume.
+- **`chronos`** is a Python library on a PostgreSQL server; `install` (or
+  `uv sync --extra chronos`) builds the library.
+
+`chronos` and `file_copy` both default to port 5433: to run them at the same
+time, give one of them another port (`CHRONOS_PORT` or `FILE_COPY_PORT`).
 
 ## Environment variables
 
-Every adapter reads its connection settings from the process environment;
-nothing is read from files, so keep credentials out of configs. With the
-servers from `docker-compose.yml` on the same host, the defaults below work
-as they are (for Chronos, also set `PGSQL_USER=postgres`).
+Every adapter reads its settings from the process environment. All of the
+variables below can be kept in a `.env` file at the repository root
+(`KEY=value` lines; it is git-ignored, so credentials stay out of configs
+and commits):
+
+- **The `scripts/run_*.sh` wrappers load `.env` themselves.** A variable
+  already set in the environment wins, also when it is set to nothing, so
+  `DOLT_SSH= ./scripts/run_macrobench.sh ...` switches a `.env` setting off
+  for one run.
+- **The Python entry points do not read it**: `python -m macrobench.runner`,
+  `python -m microbench.verbs`, `python -m dblib.systems.lifecycle`, the MCP
+  server, and your own code calling `dblib.open_backend()`. Give them the
+  file with uv, `uv run --env-file .env python -m ...`, or export the
+  variables in the shell.
+
+Use the same settings for the server and the benchmark: if `.env` moves a
+port or a data directory, start the container with it too
+(`uv run --env-file .env python -m dblib.systems.lifecycle dolt start --wait`).
+With the servers started as above on the same host, the defaults below work
+as they are and no `.env` is needed.
 
 ### Shared
 
@@ -95,20 +119,21 @@ as they are (for Chronos, also set `PGSQL_USER=postgres`).
 |---|---|---|
 | `DBFORK_SERVER_HOST` | `localhost` / `127.0.0.1` | Host of every local backend's server, unless the backend's own `*_HOST` is set |
 | `DBFORK_SERVER_SSH` | (unset) | `user@host` for measuring storage with `du`/`df` over ssh when the servers run on another machine; per-backend `*_SSH` overrides it |
-| `DBFORK_NATIVE_ONLY` | (unset) | `1`: every operation an adapter simulates is reported as unsupported (and ends a macrobenchmark run), so a run shows the engine's own primitives |
+| `DBFORK_NATIVE_ONLY` | (unset) | `1`: every operation an adapter simulates or composes is reported as unsupported (and ends a macrobenchmark run), so a run shows the engine's own primitives |
 | `MACRO_SPILL_ROWS` | `200000` | Result rows held in memory before the collector spills them to the parquet file |
-| `DBFORK_STATE_DIR` | | Where a system's `start`/`check`/`stop` scripts keep their PID and log files |
+| `DBFORK_STATE_DIR` | `~/.cache/branchbench/runs` | Where the lifecycle keeps each server's PID file |
+| `DBFORK_BIND_HOST` | `127.0.0.1` | Address a server started by the lifecycle binds; `0.0.0.0` to serve a driver on another machine |
 
 ### Per backend
 
 | Backend | Connection | Storage measurement | Other |
 |---|---|---|---|
-| `dolt` (Doltgres) | `DOLT_HOST`, `DOLT_PORT` (5432), `DOLT_USER` (postgres), `DOLT_PASSWORD` (password) | `DOLT_DATA_DIR` (the server's databases directory), `DOLT_SSH` | |
-| `dolt_mysql` (Dolt) | `DOLT_MYSQL_HOST`, `DOLT_MYSQL_PORT` (3306), `DOLT_MYSQL_USER` (root), `DOLT_MYSQL_PASSWORD` (empty) | `DOLT_MYSQL_DATA_DIR`, `DOLT_MYSQL_SSH` | |
-| `matrixone` | `MO_HOST`, `MO_PORT` (6001), `MO_USER` (root), `MO_PASSWORD` (111) | `MO_DATA_DIR` (the server's `mo-data`), `MO_SSH` | `MO_COUNT_CONFLICTS` (1) |
-| `seekdb` | `SEEKDB_HOST`, `SEEKDB_PORT` (2881), `SEEKDB_USER` (root), `SEEKDB_PASSWORD` (empty) | `SEEKDB_DATA_DIR` (the server's `store`), `SEEKDB_SSH` | |
-| `chronos` | `CHRONOS_HOST`, `CHRONOS_PORT`, else `PGSQL_HOST`, `PGSQL_PORT` (5433); `PGSQL_USER` (default: your OS user, the superuser `start` creates; `postgres` for the compose container), `PGSQL_PASSWORD` (empty) | from SQL, nothing to set | `CHRONOS_DEBUG_CONFLICTS` |
-| `file_copy` | `FILE_COPY_HOST`, `FILE_COPY_PORT`, else `PGSQL_HOST`, `PGSQL_PORT` (5433); `PGSQL_USER`, `PGSQL_PASSWORD` as above | `PGSQL_DATA_DIR` (volume dedicated to the server), `FILE_COPY_SSH` | `FILE_COPY_STRATEGY`, `FILE_COPY_METHOD` (clone), `FILE_COPY_PARK_TIMEOUT_SEC` |
+| `dolt` (Doltgres) | `DOLT_HOST`, `DOLT_PORT` (5432), `DOLT_USER` (postgres), `DOLT_PASSWORD` (password) | `DOLT_DATA_DIR` (`~/doltgres/databases`), `DOLT_SSH` | |
+| `dolt_mysql` (Dolt) | `DOLT_MYSQL_HOST`, `DOLT_MYSQL_PORT` (3306), `DOLT_MYSQL_USER` (root), `DOLT_MYSQL_PASSWORD` (empty) | `DOLT_MYSQL_DATA_DIR` (`~/dolt/databases`), `DOLT_MYSQL_SSH` | |
+| `matrixone` | `MO_HOST`, `MO_PORT` (6001), `MO_USER` (root), `MO_PASSWORD` (111) | `MO_DATA_DIR` (`~/mo/matrixone/mo-data`), `MO_SSH` | `MO_COUNT_CONFLICTS` (1) |
+| `seekdb` | `SEEKDB_HOST`, `SEEKDB_PORT` (2881), `SEEKDB_USER` (root), `SEEKDB_PASSWORD` (empty) | `SEEKDB_DATA_DIR` (`~/seekdb/store`), `SEEKDB_SSH` | |
+| `chronos` | `CHRONOS_HOST`, `CHRONOS_PORT`, else `PGSQL_HOST`, `PGSQL_PORT` (5433); `PGSQL_USER` (postgres), `PGSQL_PASSWORD` (empty) | from SQL; the server's data is in `CHRONOS_DATA_DIR`, else `PGSQL_DATA_DIR` (`~/pg_chronos/data`) | `CHRONOS_DEBUG_CONFLICTS` |
+| `file_copy` | `FILE_COPY_HOST`, `FILE_COPY_PORT`, else `PGSQL_HOST`, `PGSQL_PORT` (5433); `PGSQL_USER`, `PGSQL_PASSWORD` as above | `PGSQL_DATA_DIR` (`~/pg_file_copy/data`; a volume dedicated to the server, measured as the volume's used space), `FILE_COPY_SSH` | `FILE_COPY_STRATEGY`, `FILE_COPY_METHOD` (clone), `FILE_COPY_PARK_TIMEOUT_SEC` |
 | `neon` | `NEON_API_KEY_ORG` (required), `NEON_ORG_ID`, `NEON_REGION`, `NEON_PG_VERSION` | from the Neon API and SQL | `NEON_COMPUTE_CU`, `NEON_ACTIVE_BUDGET`, `NEON_API_RATE_PER_MIN`, `NEON_API_BURST`, `NEON_BRANCH_SUSPEND_TIMEOUT_SEC`, `NEON_SUSPEND_ON_SWITCH`, `NEON_HISTORY_RETENTION_SEC` |
 | `bauplan` | `BAUPLAN_API_KEY` (or `~/.bauplan/config.yaml`), `BAUPLAN_PROFILE`, `BAUPLAN_USERNAME`, `BAUPLAN_S3_URI`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | | `BAUPLAN_SOURCE_REF`, `BAUPLAN_CLIENT_TIMEOUT`, `BAUPLAN_HISTORY_LIMIT`, `BAUPLAN_PUBLISH_RETRIES` |
 | `xata` (experimental) | `XATA_API_KEY`, `XATA_ORGANIZATION_ID` | | |
@@ -119,12 +144,15 @@ explains its settings in context.
 
 ### Servers on other machines
 
-To run the benchmark driver on a different machine from the servers, set
-each backend's `*_HOST` to the server's address (or `DBFORK_SERVER_HOST`
-for all of them), bind the servers to an address the driver can reach, and
-give the driver passwordless ssh to the servers (`*_SSH` or
-`DBFORK_SERVER_SSH`) if storage should be measured. The `*_DATA_DIR`
-variables are then paths on the server machine.
+To run the benchmark driver on a different machine from the servers, start
+each server on its machine with `DBFORK_BIND_HOST=0.0.0.0`, set each
+backend's `*_HOST` on the driver to the server's address (or
+`DBFORK_SERVER_HOST` for all of them), and give the driver passwordless ssh
+to the servers (`*_SSH` or `DBFORK_SERVER_SSH`) if storage should be
+measured. The `*_DATA_DIR` variables are then paths on the server machine.
+`scripts/remote/provision.sh <backend>` does the server side from the
+driver. The containers accept the adapters' default credentials from any
+address, so only the driver should be able to reach those ports.
 
 ### Example
 
@@ -132,13 +160,9 @@ variables are then paths on the server machine.
 # Neon (hosted): API key of the organization the benchmark creates projects in
 export NEON_API_KEY_ORG=...
 
-# PostgreSQL 18 server of the file_copy backend (reflink filesystem, see its README)
+# The file_copy server's data directory: a volume that can clone files (see its README)
 export PGSQL_DATA_DIR=/mnt/pgbench
 
-# Storage measurement for the docker-compose servers on this host
-# (absolute paths: the scripts run from wherever they are started)
-export DOLT_DATA_DIR=/path/to/repo/compose-data/doltgres
-export DOLT_MYSQL_DATA_DIR=/path/to/repo/compose-data/dolt
-export MO_DATA_DIR=/path/to/repo/compose-data/matrixone
-export SEEKDB_DATA_DIR=/path/to/repo/compose-data/seekdb/store
+# Another port for Doltgres, e.g. because 5432 is taken; the container follows
+export DOLT_PORT=15432
 ```

@@ -46,9 +46,9 @@ FAKE_DOCKER = textwrap.dedent('''\
         print("ok")
 ''')
 
-META = {"server": {"image": "example/db:1.0", "port": 5599, "port_env": "X_PORT",
-                   "command": ["db-server", "--listen", "127.0.0.1:{port}", "--data", "/data"],
-                   "data": {"path": "/data", "env": "X_DATA_DIR"}, "env": {"HOME": "/tmp"}}}
+META = {"server": {"image": "example/db:1.0",
+                   "command": ["db-server", "--listen", "{host}:{port}", "--data", "/data"],
+                   "data": {"path": "/data"}, "env": {"HOME": "/tmp", "LISTEN": "{host}:{port}"}}}
 
 
 @pytest.fixture
@@ -72,49 +72,83 @@ def docker(tmp_path, monkeypatch):
     return Docker()
 
 
-def container(tmp_path, **env):
-    return lc.Container("x", META, {"DBFORK_STATE_DIR": str(tmp_path / "runs"), **env})
+def container(tmp_path, meta=META, port=5599, **env):
+    """A container whose connector reports ``port`` and tmp_path/data."""
+    scope = {"host": "127.0.0.1", "port": port, "data_dir": str(tmp_path / "data")}
+    return lc.Container("x", meta, {"DBFORK_STATE_DIR": str(tmp_path / "runs"), **env}, scope=scope)
 
 
-def test_start_runs_the_container_like_a_native_server(tmp_path, docker):
-    c = container(tmp_path, X_DATA_DIR=str(tmp_path / "data"))
+def start(c):
     with mock.patch.object(lc.Container, "port_in_use", return_value=False):
         c.start()
+
+
+def test_start_runs_the_container_like_a_server_on_the_host(tmp_path, docker):
+    start(container(tmp_path))
     args = docker.run_args()
     assert ["--network", "host"] == args[args.index("--network"):args.index("--network") + 2]
-    assert f"--user" in args and args[args.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert "--user" in args and args[args.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    # the connector's data directory is the one mounted
     assert args[args.index("--volume") + 1] == f"{(tmp_path / 'data').resolve()}:/data"
-    assert args[args.index("--env") + 1] == "HOME=/tmp"
+    assert ["--env", "HOME=/tmp"] == args[args.index("--env"):args.index("--env") + 2]
+    assert "LISTEN=127.0.0.1:5599" in args
     assert args[args.index("--label") + 1] == "branchbench.system=x"
     assert "max-size=10m" in args
-    assert not any(a.startswith(("--memory", "--cpus", "-p", "--publish")) for a in args)
-    # the command replaces the entrypoint, with the port filled in
+    assert not any(a.startswith(("--memory", "--cpus", "--shm-size", "--ulimit", "-p", "--publish")) for a in args)
+    # the command replaces the entrypoint, with the connector's port and the bind host filled in
     i = args.index("--entrypoint")
     assert args[i + 1:] == ["db-server", "example/db:1.0", "--listen", "127.0.0.1:5599", "--data", "/data"]
     assert (tmp_path / "data").is_dir()
     assert (tmp_path / "runs" / "x.pid").read_text().strip() == str(os.getpid())
 
 
-def test_port_env_moves_the_server(tmp_path, docker):
-    c = container(tmp_path, X_PORT="6001")
+def test_the_port_is_the_connectors_and_the_bind_host_is_configurable(tmp_path, docker):
+    c = container(tmp_path, port="6001", DBFORK_BIND_HOST="0.0.0.0")      # some connectors report a string
     assert c.port == 6001
-    with mock.patch.object(lc.Container, "port_in_use", return_value=False):
-        c.start()
-    assert "127.0.0.1:6001" in docker.run_args()
+    start(c)
+    assert "0.0.0.0:6001" in docker.run_args()
 
 
-def test_default_data_dir_is_under_the_state_dir(tmp_path, docker, capsys):
-    c = container(tmp_path)
-    with mock.patch.object(lc.Container, "port_in_use", return_value=False):
-        c.start()
-    assert docker.run_args()[docker.run_args().index("--volume") + 1].startswith(str(tmp_path / "runs" / "x-data"))
-    assert "set X_DATA_DIR=" in capsys.readouterr().out
+def test_args_go_to_the_images_entrypoint(tmp_path, docker):
+    meta = {"server": {"image": "example/db:1.0", "args": ["-p", "{port}", "-c", "x=1"]}}
+    start(container(tmp_path, meta))
+    args = docker.run_args()
+    assert "--entrypoint" not in args and "--volume" not in args
+    assert args[args.index("example/db:1.0"):] == ["example/db:1.0", "-p", "5599", "-c", "x=1"]
+
+
+def test_resources_become_container_limits(tmp_path, docker):
+    meta = {"server": {"image": "example/db:1.0",
+                       "resources": {"memory": "8g", "cpus": 4, "shm_size": "1g", "nofile": 65536}}}
+    start(container(tmp_path, meta))
+    args = docker.run_args()
+    for flag, value in (("--memory", "8g"), ("--cpus", "4"), ("--shm-size", "1g"), ("--ulimit", "nofile=65536:65536")):
+        assert args[args.index(flag) + 1] == value
+
+
+def test_a_data_directory_that_must_clone_is_checked_before_anything_runs(tmp_path, docker):
+    meta = {"server": {"image": "example/db:1.0", "data": {"path": "/data", "filesystem": "reflink"}}}
+    with mock.patch.object(lc, "can_clone", return_value=False):
+        with pytest.raises(lc.LifecycleError, match="clone files"):
+            start(container(tmp_path, meta))
+    assert not [call for call in docker.calls() if call[0] == "run"]
+    with mock.patch.object(lc, "can_clone", return_value=True):
+        start(container(tmp_path, meta))
+    assert docker.run_args()
+
+
+def test_can_clone_reports_what_the_filesystem_does(tmp_path):
+    assert lc.can_clone(tmp_path) in (True, False)          # never raises
+    with mock.patch("fcntl.ioctl", side_effect=OSError("not supported")):
+        assert lc.can_clone(tmp_path) is False
+    with mock.patch("fcntl.ioctl", return_value=0):
+        assert lc.can_clone(tmp_path) is True
 
 
 def test_a_busy_port_is_refused_before_anything_runs(tmp_path, docker):
     c = container(tmp_path)
     with mock.patch.object(lc.Container, "port_in_use", return_value=True):
-        with pytest.raises(lc.LifecycleError, match="port 5599 is already in use.*X_PORT"):
+        with pytest.raises(lc.LifecycleError, match="port 5599 is already in use"):
             c.start()
     assert not [call for call in docker.calls() if call[0] == "run"]
 
@@ -165,20 +199,36 @@ def test_foreign_containers_are_never_touched(tmp_path, docker):
 
 def test_missing_image_is_pulled(tmp_path, docker, monkeypatch):
     monkeypatch.setenv("FAKE_DOCKER_IMAGE", "missing")
-    container(tmp_path).install()
+    with mock.patch.object(lc, "system_dir", return_value=tmp_path):
+        container(tmp_path).install()
     assert ["pull", "example/db:1.0"] in docker.calls()
+
+
+def test_install_runs_the_systems_install_script_after_the_image(tmp_path, docker):
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "install").write_text('echo "$PYTHON" > "$DBFORK_STATE_DIR/installed"\n')
+    (tmp_path / "runs").mkdir()
+    with mock.patch.object(lc, "system_dir", return_value=package):
+        container(tmp_path, PATH=os.environ["PATH"]).install()
+        assert (tmp_path / "runs" / "installed").read_text().strip() == sys.executable
+        (package / "install").write_text("exit 3\n")
+        with pytest.raises(lc.LifecycleError, match="install script failed"):
+            container(tmp_path, PATH=os.environ["PATH"]).install()
 
 
 def test_run_step_dispatch(tmp_path):
     env = {"DBFORK_STATE_DIR": str(tmp_path), "PATH": os.environ["PATH"], "PYTHON": sys.executable}
     with mock.patch("subprocess.run") as run:
         run.return_value.returncode = 0
-        assert lc.run_step("ik_db_test", "start", env)
-        cmd = run.call_args.args[0]
-        assert cmd == [sys.executable, "-m", "dblib.systems.lifecycle", "ik_db_test", "start"]
+        for system in ("dolt_mysql", "dolt", "file_copy"):
+            assert lc.run_step(system, "start", env)
+            assert run.call_args.args[0] == [sys.executable, "-m", "dblib.systems.lifecycle", system, "start"]
         assert run.call_args.kwargs["env"]["DBFORK_STATE_DIR"] == str(tmp_path)
-        assert lc.run_step("dolt", "check", env, quiet=True)
-        assert run.call_args.args[0][0] == "bash" and run.call_args.args[0][1].endswith("dolt/check")
+        run.return_value.returncode = 1
+        assert not lc.run_step("dolt", "check", env, quiet=True)
+        run.side_effect = lc.subprocess.TimeoutExpired("x", 1)
+        assert not lc.run_step("dolt", "stop", env, timeout=1)       # a step past its limit failed
     with pytest.raises(ValueError, match="no managed server"):
         lc.run_step("neon", "start", env)
     with pytest.raises(ValueError, match="unknown lifecycle step"):

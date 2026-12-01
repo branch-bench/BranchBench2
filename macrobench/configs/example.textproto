@@ -1,6 +1,5 @@
 # Example scenario (macrobench/scenarios/template.py), full size.
 run_id: "macro_example_dolt"
-backend: DOLT
 database_setup { db_name: "macro_example" cleanup: true generated {} }
 schema { base: NO_BASE }
 workload {

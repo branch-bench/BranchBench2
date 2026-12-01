@@ -29,13 +29,15 @@ RECORDS = ["dolt/macro/20261129/bb_0a1b2c3d.json", "dolt/macro/20261129/campaign
            "dolt/verbs/20261129/bb_4e5f6a7b.json"]
 
 
-def make_system(root: Path, key: str, *, hosted: str = "no", connector: bool = True, request: object = None) -> None:
+def make_system(root: Path, key: str, *, hosted: str = "no", connector: bool = True, request: object = None,
+                server: bool = True) -> None:
     package = root / "dblib" / "systems" / key
     package.mkdir(parents=True)
-    (package / "system.json").write_text(json.dumps({
-        "system": key.title(), "proprietary": "no", "hosted": hosted, "tuned": "no", "tags": ["Go"],
-        "requirements": "none", "credentials": [],
-    }))
+    meta = {"system": key.title(), "proprietary": "no", "hosted": hosted, "tuned": "no", "tags": ["Go"],
+            "requirements": "none", "credentials": []}
+    if server and hosted == "no":
+        meta["server"] = {"image": f"example/{key}:1"}
+    (package / "system.json").write_text(json.dumps(meta))
     if connector:
         (package / "connector.py").write_text("")
     if request is not None:
@@ -109,7 +111,7 @@ def upload(system: str = "dolt", attempt: str = "1", exit_code: int | None = 0, 
 def test_the_merge_of_a_pull_request_runs_each_changed_self_hosted_system_with_alpha_defaults(tmp_path: Path) -> None:
     for key in ("dolt", "seekdb", "untouched"):
         make_system(tmp_path, key)
-    paths = ["dblib/systems/dolt/adapter.py", "dblib/systems/seekdb/start", "tests/test_x.py"]
+    paths = ["dblib/systems/dolt/adapter.py", "dblib/systems/seekdb/system.json", "tests/test_x.py"]
     jobs = producer.plan_push(paths, SHA, lambda: MERGED, tmp_path, GRID)
     assert jobs == [
         producer.Job(system="dolt", phase="alpha", lane="all", hardware_profile="alpha"),
@@ -143,8 +145,9 @@ def test_documentation_and_shared_code_start_nothing_and_ask_github_nothing(tmp_
 def test_hosted_and_engine_only_packages_are_skipped(tmp_path: Path) -> None:
     make_system(tmp_path, "neon", hosted="yes")
     make_system(tmp_path, "tiger", connector=False)
+    make_system(tmp_path, "byhand", server=False)      # self-hosted, but no container for a worker to start
     (tmp_path / "dblib" / "systems" / "bauplan").mkdir()
-    paths = [f"dblib/systems/{key}/adapter.py" for key in ("neon", "tiger", "bauplan", "removed")]
+    paths = [f"dblib/systems/{key}/adapter.py" for key in ("neon", "tiger", "byhand", "bauplan", "removed")]
     assert producer.plan_push(paths, SHA, never_asked, tmp_path, GRID) == []
     assert producer.self_hosted(ROOT, "dolt") and not producer.self_hosted(ROOT, "neon")
     assert not producer.self_hosted(ROOT, "bauplan")

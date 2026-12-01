@@ -3,7 +3,25 @@
   "proprietary": "no",
   "hosted": "no",
   "tuned": "no",
-  "tags": ["Go", "MySQL protocol", "Git-style branches"],
-  "requirements": "Dolt CLI on PATH.",
-  "credentials": []
+  "tags": [
+    "Go",
+    "MySQL protocol",
+    "Git-style branches"
+  ],
+  "requirements": "Docker; the server is the dolthub/dolt-sql-server image.",
+  "credentials": [],
+  "server": {
+    "image": "dolthub/dolt-sql-server:2.4.2",
+    "command": [
+      "sh",
+      "-c",
+      "dolt config --global --add user.name benchmark; dolt config --global --add user.email benchmark@localhost; exec dolt sql-server --host {host} --port {port} --data-dir /var/lib/dolt"
+    ],
+    "data": {
+      "path": "/var/lib/dolt"
+    },
+    "env": {
+      "HOME": "/tmp"
+    }
+  }
 }

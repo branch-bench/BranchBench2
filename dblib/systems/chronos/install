@@ -1,10 +1,10 @@
 #!/bin/bash
-# Ensure PostgreSQL 18 and the Chronos Python library (chronos-core) are installed.
+# Install the Chronos Python library (chronos-core) the driver imports. The
+# PostgreSQL server it runs on is the container in system.json.
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:$PATH"
 
-bash "$(dirname "$0")/../file_copy/install"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 py="${PYTHON:-python3}"

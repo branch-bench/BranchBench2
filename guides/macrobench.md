@@ -30,7 +30,6 @@ A run is one `MacroBenchConfig` textproto (`macrobench/task.proto`):
 ```
 # macrobench/configs/data_agent.textproto
 run_id: "macro_data_agent_dolt"
-backend: DOLT
 database_setup { db_name: "macro_data_agent" cleanup: true generated {} }
 schema { base: CH_BENCH scale_factor: 1 }                 # generated CH-benCHmark at W=1
 workload {
@@ -46,9 +45,10 @@ workload {
   row-density knobs, and the extension tables (`macrobench/schema/*.sql`;
   by default the scenario's own). For a fresh database, the runner creates
   the schema and seeds it with the generators in `macrobench/datagen/`.
-  The CLI uses `backend` and `database_setup` to select and prepare the
-  database. `--backend` and `--db-name` override those selections for
-  provider-neutral presets. The callable runner uses its supplied target.
+  A config does not name the system: the CLI takes it as `--backend` (a
+  key under `dblib/systems/`, required) and prepares the database from
+  `database_setup`; `--db-name` overrides its name. The callable runner
+  uses its supplied target.
 - `workload.branch_ops` and `workload.data_ops` set the shared intensity
   (commit interval, retention, live-branch cap; statements per step, rows per
   write, read/write/DDL mix, worker threads, background spine clients).
@@ -107,7 +107,7 @@ workload {
 # twice the branch churn, half the SQL per branch
 ./scripts/run_macrobench.sh --mini --branch-intensity 2 --data-intensity 0.5 rl_env dolt
 ./scripts/run_macrobench.sh --measure-storage data_agent dolt 5
-# or the runner itself; --backend and --db-name override the config's
+# or the runner itself: --backend names the system, --db-name overrides the config's database name
 uv run python -m macrobench.runner --config macrobench/configs/ops_agent_mini.textproto \
     --backend dolt --db-name macro_ops --outdir run_stats
 ```
@@ -131,8 +131,12 @@ primitives.
 runs the six scenarios (or `--scenarios`) on each backend (default: `dolt
 dolt_mysql seekdb matrixone neon file_copy chronos`) into
 `run_stats/macro_<UTC date>/<backend>/`, with one log per run under `logs/`
-and a driver log. A server that is already listening is used as it is, so
-with the Docker Compose services up the script needs no further setup;
+and a driver log. A server that is already listening is used as it is;
+otherwise the script starts the backend's container
+([backends.md](backends.md#starting-a-server)) and stops it after that
+backend's runs. Without arguments it runs the seven backends of the paper,
+of which Neon needs `NEON_API_KEY_ORG` and `file_copy` a data directory that
+can clone files; name the backends to run fewer.
 `--no-manage-servers` makes it only check that each server is reachable.
 `--parallel` runs the backends at the same time (one server per machine, or
 Neon next to local servers). Watch a running set with

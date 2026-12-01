@@ -1,19 +1,20 @@
 # SeekDB backend — `seekdb`
 
-The adapter lives in the engine at `dblib/systems/seekdb/adapter.py`. Its database lifecycle is in `dblib/systems/seekdb/connector.py`. This folder holds system metadata, server scripts, and deployment notes.
+This package contains the SeekDB adapter, connector and metadata.
 
-Runs against SeekDB (OceanBase's MySQL-compatible server, port 2881). Install
-and start it with `brew tap oceanbase/seekdb && brew install seekdb &&
-seekdb-start`, or run a source build's `bin/seekdb` from its base directory.
-On Linux x86_64, `install` downloads the v1.4.1 release archive into
-`~/seekdb`.
+Runs against SeekDB (OceanBase's MySQL-compatible server). Its server is the
+`oceanbase/seekdb:1.4.0` container in `system.json`, the version the paper
+measured:
+
+```bash
+uv run python -m dblib.systems.lifecycle seekdb start --wait   # stop: ... seekdb stop
+```
 
 Connection settings come from `SEEKDB_HOST` (default `127.0.0.1`),
 `SEEKDB_PORT` (`2881`), `SEEKDB_USER` (`root`) and `SEEKDB_PASSWORD` (empty).
 Storage is measured on the server's data directory, `SEEKDB_DATA_DIR`
-(default: `~/seekdb/store` if it exists, else the brew install's
-`/opt/homebrew/var/seekdb/data`); it covers the whole server, since SeekDB
-has no per-database directory. It uses the same `pg_dump` loader as
+(default `~/seekdb/store`), which the container mounts; it covers the whole
+server, since SeekDB has no per-database directory. It uses the same `pg_dump` loader as
 `dolt_mysql`. Every connection raises `ob_query_timeout` to one hour: the
 default 10 s is too short for seeding and for the joins behind merge/rebase.
 
@@ -37,8 +38,8 @@ does have: `current_scn()` with flashback reads (`<table> AS OF SNAPSHOT
   anti-joins (`DELETE ... NOT IN`, `REPLACE INTO ... SELECT`). A fork's
   tables have no history from before the fork, so each log row names the
   database whose flashback holds its snapshot; a snapshot older than the
-  server's `undo_retention` (default 30 min; raise it with
-  `ALTER SYSTEM SET undo_retention = 86400`) can no longer be read. Flashback
+  server's `undo_retention` can no longer be read (the default is 30 min; the
+  connector sets it to 24 h whenever it creates a run's database). Flashback
   cannot roll back DDL, so a restore drops the tables and columns the commit's
   recorded schema does not list (indexes stay). A flashback read
   planned through a secondary index created after the snapshot fails with
@@ -61,7 +62,8 @@ does have: `current_scn()` with flashback reads (`<table> AS OF SNAPSHOT
   primary key (`history`) only receive the other side's new rows. `rebase()`
   reads the upstream at one SCN, which becomes the branch's new fork point,
   and the merge after it is then a fast-forward.
-- `SEEKDB_NATIVE_MERGE=1` makes `merge()` use SeekDB's own `MERGE TABLE ...
+- Under `DBFORK_NATIVE_ONLY=1`, `diff()` uses SeekDB's own `DIFF TABLE` and
+  `merge()` its own `MERGE TABLE ...
   STRATEGY OURS|THEIRS` per table instead. It has no common ancestor (every
   differing row is a conflict; the source's deletes are never applied) but
   measures the native primitive; conflicts are counted with `STRATEGY FAIL`.

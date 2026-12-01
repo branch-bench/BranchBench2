@@ -5,11 +5,10 @@
 #
 # Required Arguments:
 #   backend:        dolt, dolt_mysql, seekdb, neon, xata, file_copy
-#   sql_dump_path:  Path to SQL dump file (e.g., schemas/tpcc_mini.sql)
+#   sql_dump_path:  Path to SQL dump file (e.g., db_setup/ch_benchmark_seed.sql)
 #   branch_counts:  Comma-separated list of branch counts (e.g., 8,16,32) or single value (e.g., 16)
 #
 # Options:
-#   --seed <seed>         Random seed for reproducibility
 #   --shape <shape>       Branch tree shape: spine, bushy, or fan_out (default: spine)
 #   --measure-storage     Measure disk size before/after each update
 #   --operations <ops>    Comma-separated list (e.g., READ,UPDATE; default: all)
@@ -19,18 +18,19 @@
 #   --output-dir <dir>    Output directory for results (default: ./run_stats)
 #
 # Examples:
-#   ./scripts/run_single_thread_bench.sh dolt schemas/tpcc_mini.sql 16
-#   ./scripts/run_single_thread_bench.sh neon schemas/tpcc_mini.sql 8,16,32
-#   ./scripts/run_single_thread_bench.sh dolt schemas/tpcc_mini.sql 8 --measure-storage
-#   ./scripts/run_single_thread_bench.sh neon schemas/tpcc_mini.sql 16,32 --operations READ,UPDATE
+#   ./scripts/run_single_thread_bench.sh dolt db_setup/ch_benchmark_seed.sql 16
+#   ./scripts/run_single_thread_bench.sh neon db_setup/ch_benchmark_seed.sql 8,16,32
+#   ./scripts/run_single_thread_bench.sh dolt db_setup/ch_benchmark_seed.sql 8 --measure-storage
+#   ./scripts/run_single_thread_bench.sh neon db_setup/ch_benchmark_seed.sql 16,32 --operations READ,UPDATE
 
 set -e
+# Settings from <repo>/.env; the environment wins (scripts/load_env.sh).
+source "$(dirname "$0")/load_env.sh"
 
 # Parse arguments
 BACKEND=""
 SQL_DUMP_PATH=""
 NUM_BRANCHES=""
-SEED=""
 SHAPE="spine"
 MEASURE_STORAGE=false
 OPS_STRING=""
@@ -43,10 +43,6 @@ BACKFILL_FRACTION=1.0
 
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --seed)
-            SEED="$2"
-            shift 2
-            ;;
         --shape)
             SHAPE="$2"
             shift 2
@@ -101,11 +97,10 @@ if [ -z "$BACKEND" ] || [ -z "$SQL_DUMP_PATH" ] || [ -z "$NUM_BRANCHES" ]; then
     echo ""
     echo "Required:"
     echo "  backend: dolt, dolt_mysql, seekdb, neon, xata, file_copy"
-    echo "  sql_dump_path: Path to SQL dump file (e.g., db_setup/tpcc_schema.sql)"
+    echo "  sql_dump_path: Path to SQL dump file (e.g., db_setup/ch_benchmark_seed.sql)"
     echo "  branch_counts: Comma-separated list of branch counts (e.g., 8,16,32) or single value (e.g., 16)"
     echo ""
     echo "Options:"
-    echo "  --seed <seed>: Random seed for reproducibility (default: random)"
     echo "  --shape <shape>: Branch tree shape: spine, bushy, or fan_out (default: spine)"
     echo "  --measure-storage: Measure disk_size_before/after for each update"
     echo "  --operations <ops>: Comma-separated list (e.g., READ,UPDATE; default: all)"
@@ -115,15 +110,16 @@ if [ -z "$BACKEND" ] || [ -z "$SQL_DUMP_PATH" ] || [ -z "$NUM_BRANCHES" ]; then
     echo "  --output-dir <dir>: Output directory for results (default: ./run_stats)"
     echo ""
     echo "Examples:"
-    echo "  $0 dolt schemas/tpcc_mini.sql 8                      # Single branch count"
-    echo "  $0 neon schemas/tpcc_mini.sql 8,16,32                # Multiple branch counts"
-    echo "  $0 dolt schemas/tpcc_mini.sql 16 --operations READ   # Only READ operations"
-    echo "  $0 dolt schemas/tpcc_mini.sql 8 --measure-storage    # Storage measurement"
+    echo "  $0 dolt db_setup/ch_benchmark_seed.sql 8                      # Single branch count"
+    echo "  $0 neon db_setup/ch_benchmark_seed.sql 8,16,32                # Multiple branch counts"
+    echo "  $0 dolt db_setup/ch_benchmark_seed.sql 16 --operations READ   # Only READ operations"
+    echo "  $0 dolt db_setup/ch_benchmark_seed.sql 8 --measure-storage    # Storage measurement"
     exit 1
 fi
 
 # Convert backend to uppercase for proto config
 BACKEND_UPPER=$(echo "$BACKEND" | tr '[:lower:]' '[:upper:]')
+BACKEND_LOWER=$(echo "$BACKEND" | tr '[:upper:]' '[:lower:]')   # the system key, passed as --backend
 
 # Validate backend
 if [[ ! "$BACKEND_UPPER" =~ ^(DOLT|DOLT_MYSQL|SEEKDB|NEON|XATA|FILE_COPY)$ ]]; then
@@ -142,11 +138,6 @@ fi
 if [ ! -f "$SQL_DUMP_PATH" ]; then
     echo "Error: SQL dump file not found: $SQL_DUMP_PATH"
     exit 1
-fi
-
-# Generate random seed if not provided
-if [ -z "$SEED" ]; then
-    SEED=$(( (RANDOM * 32768 + RANDOM) % 2147483647 ))
 fi
 
 # Default operations (using runner2 operation names)
@@ -189,9 +180,6 @@ get_num_ops() {
         RANGE_UPDATE)
             echo 200
             ;;
-        BRANCH_COMMIT|BRANCH_DIFF|BRANCH_LOG|BRANCH_MERGE|BRANCH_REBASE|BRANCH_REVERT|BRANCH_RESET)
-            echo 100
-            ;;
         BRANCH_CONNECT|READ|INSERT|UPDATE|DELETE|RANGE_READ)
             echo 1000
             ;;
@@ -211,7 +199,6 @@ echo "SQL Dump: $SQL_DUMP_PATH"
 echo "Operations: ${OPERATIONS[*]}"
 echo "Branch Counts: ${BRANCH_COUNTS[*]}"
 echo "Branch Shape: $SHAPE"
-echo "Random Seed: $SEED"
 echo "Measure Storage: $MEASURE_STORAGE"
 echo "Backfill Fraction: $BACKFILL_FRACTION"
 if [ -n "$NUM_OPS_OVERRIDE" ]; then
@@ -250,7 +237,6 @@ for OPERATION in "${OPERATIONS[@]}"; do
     cat > "$TEMP_CONFIG" << EOF
 # Auto-generated config for runner2.py
 run_id: "${RUN_ID}"
-backend: ${BACKEND_UPPER}
 table_name: "${TABLE_NAME}"
 scale_factor: 1
 
@@ -292,7 +278,7 @@ EOF
 
     # Run the benchmark
     echo "Starting benchmark..."
-    uv run python -m microbench.runner2 --config "$TEMP_CONFIG" --output-dir "$OUTPUT_DIR"
+    uv run python -m microbench.runner2 --backend "$BACKEND_LOWER" --config "$TEMP_CONFIG" --output-dir "$OUTPUT_DIR"
 
         # Clean up dropped databases to prevent disk space explosion (Dolt only)
         if [ "$BACKEND" = "dolt" ] || [ "$BACKEND" = "dolt_mysql" ]; then

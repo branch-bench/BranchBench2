@@ -1,62 +1,72 @@
-"""Run a self-hosted system's server: install, start, check, stop.
+"""Run a self-hosted system's server in its container: install, start, check, stop.
 
-    python -m dblib.systems.lifecycle <system> start      # then check, ..., stop
+    python -m dblib.systems.lifecycle <system> start --wait   # then check, ..., stop
     python -m dblib.systems.lifecycle <system> status
 
-A system says how its server runs in one of two ways (dblib/systems/__init__.py):
+A system says how its server runs with a ``"server"`` block in its
+``system.json`` (dblib/systems/__init__.py validates it)::
 
-- a ``"server"`` block in its ``system.json``: a container image, which this
-  module runs with Docker. Nothing else to write::
+    "server": {
+      "image": "dolthub/dolt-sql-server:2.4.2",
+      "command": ["dolt", "sql-server", "--host", "{host}", "--port", "{port}",
+                  "--data-dir", "/var/lib/dolt"],
+      "data": {"path": "/var/lib/dolt"},
+      "env": {"HOME": "/tmp"},
+      "resources": {"nofile": 65536}
+    }
 
-      "server": {
-        "image": "dolthub/dolt-sql-server:2.4.2",
-        "command": ["dolt", "sql-server", "--host", "127.0.0.1", "--port", "3306",
-                    "--data-dir", "/var/lib/dolt"],
-        "port": 3306,
-        "data": {"path": "/var/lib/dolt", "env": "DOLT_MYSQL_DATA_DIR"},
-        "env": {"HOME": "/tmp"}
-      }
+``image`` (pinned to a tag or digest) is required. ``command`` replaces the
+image's entrypoint; ``args`` is passed to it instead. In both, and in ``env``
+values, ``{port}`` stands for the port the system's connector connects to and
+``{host}`` for the address the server binds (``DBFORK_BIND_HOST``, default
+127.0.0.1; 0.0.0.0 serves a driver on another machine). ``env`` sets fixed
+variables in the container. ``user`` is "host" (the default: the caller's uid
+and gid, so files in the data directory belong to the benchmark user) or
+"root". ``data`` mounts the connector's data directory, the one the adapter
+measures storage in, at ``path``; ``"filesystem": "reflink"`` makes ``start``
+fail unless that directory can clone files (XFS with reflink, or btrfs).
+``resources`` sets container limits, all optional: ``memory`` and
+``shm_size`` (such as "8g"), ``cpus``, and ``nofile`` (open files).
 
-  ``image`` (pinned to a tag or digest) and ``port`` (where the adapter
-  connects) are required. ``port_env`` names the variable the adapter reads
-  its port from; when it is set, the server listens there instead, and
-  ``{port}`` in ``command`` stands for the port in use. ``command`` replaces
-  the image's entrypoint;
-  ``env`` sets fixed variables in the container; ``user`` is "host" (the
-  default: the caller's uid and gid, so files in the data directory belong
-  to the benchmark user) or "root". ``data`` mounts a host directory at
-  ``path``: the directory named by the ``env`` variable (the one the
-  adapter measures storage in), or ``$DBFORK_STATE_DIR/<system>-data``.
-- its own ``install`` (optional), ``start``, ``check`` and ``stop`` scripts,
-  run with bash.
+The port and the data directory come from the connector's ``scope()``, so the
+server, the adapter and the storage measurement agree without a second
+setting.
 
 The container runs with host networking (no port mapping: the port-mapped
-setup measured about 7% slower per operation, host networking the same as
-a native process), no CPU or memory limits, and capped logs. As with the
-scripts, ``start`` records the server's PID in ``$DBFORK_STATE_DIR/<system>.pid``,
+setup measured about 7% slower per operation, host networking the same as a
+process on the host), no limits beyond ``resources``, and capped logs.
+``start`` records the server's PID in ``$DBFORK_STATE_DIR/<system>.pid``,
 ``check`` succeeds only when that process is alive and the connector's
 ``version()`` answers, and ``stop`` stops only that server.
 
+``install`` pulls the image. A system whose driver needs something on the
+host as well (a client library) ships an ``install`` script beside
+``system.json``; it runs with bash after the pull.
+
 ``run_step()`` runs one step in a child process with exactly the given
-environment, which is how the leaderboard calls it.
+environment, which is how the benchmark workflow and the leaderboard call it.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
-import socket
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 
-from dblib.systems import lifecycle_kind, load_system, system_dir
+from dblib.systems import INSTALL_HOOK, lifecycle_kind, load_system, system_dir
 
 STEPS = ("install", "start", "check", "stop")
 LABEL = "branchbench.system"
 DEFAULT_STATE_DIR = Path.home() / ".cache" / "branchbench" / "runs"
+DEFAULT_BIND_HOST = "127.0.0.1"
+FICLONE = 0x40049409        # ioctl: share the source file's blocks (linux/fs.h)
 
 
 def state_dir(env=None) -> Path:
@@ -67,25 +77,20 @@ def state_dir(env=None) -> Path:
 def run_step(name: str, step: str, env: Optional[dict] = None, *,
              timeout: Optional[float] = None, quiet: bool = False) -> bool:
     """Run ``step`` for system ``name`` in a child process with ``env``
-    (default: this process's environment); True when it succeeded. A
-    system without a step it does not need (``install``) succeeds."""
+    (default: this process's environment); True when it succeeded."""
     if step not in STEPS:
         raise ValueError(f"unknown lifecycle step {step!r}; one of {', '.join(STEPS)}")
     env = dict(os.environ if env is None else env)
     env.setdefault("DBFORK_STATE_DIR", str(state_dir(env)))
-    kind = lifecycle_kind(name)
-    if kind is None:
-        raise ValueError(f"{name} has no managed server (no server block or lifecycle scripts); "
+    if lifecycle_kind(name) is None:
+        raise ValueError(f"{name} has no managed server (no server block in its system.json); "
                          "start it yourself and point the adapter at it")
-    if kind == "scripts":
-        script = system_dir(name) / step
-        if not script.is_file():
-            return True
-        command = ["bash", str(script)]
-    else:
-        command = [env.get("PYTHON") or sys.executable, "-m", "dblib.systems.lifecycle", name, step]
+    command = [env.get("PYTHON") or sys.executable, "-m", "dblib.systems.lifecycle", name, step]
     out = subprocess.DEVNULL if quiet else None
-    return subprocess.run(command, env=env, stdout=out, stderr=out, timeout=timeout).returncode == 0
+    try:
+        return subprocess.run(command, env=env, stdout=out, stderr=out, timeout=timeout).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 class LifecycleError(Exception):
@@ -107,16 +112,33 @@ def recorded_pid(pid_file: Path) -> Optional[int]:
     return pid
 
 
-class Container:
-    """The container of a system with a "server" block."""
+def can_clone(directory: Path) -> bool:
+    """Whether files in ``directory`` can share blocks (reflink)."""
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory) as src, tempfile.NamedTemporaryFile(dir=directory) as dst:
+            src.write(b"reflink probe")
+            src.flush()
+            fcntl.ioctl(dst.fileno(), FICLONE, src.fileno())
+        return True
+    except OSError:
+        return False
 
-    def __init__(self, name: str, meta: dict, env=None):
+
+class Container:
+    """The container of a system with a "server" block.
+
+    ``scope`` is the connector's scope (its ``port`` and ``data_dir`` are
+    used); by default it is read from the system's connector, which reads
+    this process's environment."""
+
+    def __init__(self, name: str, meta: dict, env=None, scope: Optional[dict] = None):
         self.name = name
         self.spec = meta["server"]
         self.env = os.environ if env is None else env
         self.container = f"branchbench-{name}"
         self.runs = state_dir(self.env)
         self.pid_file = self.runs / f"{name}.pid"
+        self._scope = scope
 
     # -- docker -------------------------------------------------------------
 
@@ -142,21 +164,60 @@ class Container:
 
     # -- state --------------------------------------------------------------
 
+    @property
+    def scope(self) -> dict:
+        if self._scope is None:
+            from dblib.connector import load_connector
+            self._scope = load_connector(self.name, state_dir=self.runs).scope()
+        return self._scope
+
     def data_dir(self) -> Optional[Path]:
-        data = self.spec.get("data")
-        if data is None:
+        """The host directory mounted into the container: the connector's."""
+        if self.spec.get("data") is None:
             return None
-        return Path(self.env.get(data["env"]) or self.runs / f"{self.name}-data").expanduser()
+        return Path(self.scope["data_dir"]).expanduser()
 
     @property
     def port(self) -> int:
-        override = self.env.get(self.spec.get("port_env") or "")
-        return int(override) if override else self.spec["port"]
+        return int(self.scope["port"])
+
+    @property
+    def bind_host(self) -> str:
+        return self.env.get("DBFORK_BIND_HOST") or DEFAULT_BIND_HOST
 
     def port_in_use(self) -> bool:
+        import socket
         with socket.socket() as sock:
             sock.settimeout(1)
             return sock.connect_ex(("127.0.0.1", self.port)) == 0
+
+    def fill(self, text: str) -> str:
+        return text.replace("{port}", str(self.port)).replace("{host}", self.bind_host)
+
+    def run_args(self, data: Optional[Path]) -> list[str]:
+        """The ``docker run`` arguments of this system's server."""
+        spec = self.spec
+        args = ["run", "--detach", "--name", self.container, "--label", f"{LABEL}={self.name}",
+                "--network", "host", "--log-opt", "max-size=10m", "--log-opt", "max-file=2"]
+        if spec.get("user", "host") == "host":
+            args += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        resources = spec.get("resources", {})
+        if "memory" in resources:
+            args += ["--memory", resources["memory"]]
+        if "cpus" in resources:
+            args += ["--cpus", str(resources["cpus"])]
+        if "shm_size" in resources:
+            args += ["--shm-size", resources["shm_size"]]
+        if "nofile" in resources:
+            args += ["--ulimit", f"nofile={resources['nofile']}:{resources['nofile']}"]
+        for key, value in spec.get("env", {}).items():
+            args += ["--env", f"{key}={self.fill(value)}"]
+        if data is not None:
+            args += ["--volume", f"{data.resolve()}:{spec['data']['path']}"]
+        command = [self.fill(arg) for arg in spec.get("command") or []]
+        if command:
+            return [*args, "--entrypoint", command[0], spec["image"], *command[1:]]
+        return [*args, spec["image"], *(self.fill(arg) for arg in spec.get("args") or [])]
 
     # -- steps --------------------------------------------------------------
 
@@ -165,6 +226,12 @@ class Container:
         if self.docker("image", "inspect", image, check=False).returncode != 0:
             print(f"{self.name}: pulling {image}", flush=True)
             self.docker("pull", image)
+        hook = system_dir(self.name) / INSTALL_HOOK
+        if hook.is_file():
+            env = dict(self.env)
+            env.setdefault("PYTHON", sys.executable)
+            if subprocess.run(["bash", str(hook)], env=env).returncode != 0:
+                raise LifecycleError(f"{self.name}: its install script failed")
 
     def start(self) -> None:
         state = self.inspect()
@@ -181,27 +248,22 @@ class Container:
                                      "did not start; remove it first")
             self.docker("rm", "-f", self.container)
         if self.port_in_use():
-            hint = (f" or set {self.spec['port_env']} to a free port" if self.spec.get("port_env") else "")
-            raise LifecycleError(f"port {self.port} is already in use by another process; "
-                                 f"stop it{hint}")
-        self.install()
+            raise LifecycleError(f"port {self.port} is already in use by another process; stop it, or "
+                                 "point the adapter at a free port")
+        image = self.spec["image"]
+        if self.docker("image", "inspect", image, check=False).returncode != 0:
+            print(f"{self.name}: pulling {image}", flush=True)
+            self.docker("pull", image)
         self.runs.mkdir(parents=True, exist_ok=True)
-        args = ["run", "--detach", "--name", self.container, "--label", f"{LABEL}={self.name}",
-                "--network", "host", "--log-opt", "max-size=10m", "--log-opt", "max-file=2"]
-        if self.spec.get("user", "host") == "host":
-            args += ["--user", f"{os.getuid()}:{os.getgid()}"]
-        for key, value in self.spec.get("env", {}).items():
-            args += ["--env", f"{key}={value}"]
         data = self.data_dir()
         if data is not None:
             data.mkdir(parents=True, exist_ok=True)
-            args += ["--volume", f"{data.resolve()}:{self.spec['data']['path']}"]
-        command = [arg.replace("{port}", str(self.port)) for arg in self.spec.get("command") or []]
-        if command:
-            args += ["--entrypoint", command[0], self.spec["image"], *command[1:]]
-        else:
-            args.append(self.spec["image"])
-        self.docker(*args)
+            if self.spec["data"].get("filesystem") == "reflink" and not can_clone(data):
+                raise LifecycleError(
+                    f"{self.name} needs its data directory on a filesystem that can clone files "
+                    f"(XFS with reflink, or btrfs); {data} cannot. Point the adapter's data "
+                    "directory at such a volume")
+        self.docker(*self.run_args(data))
         state = self.inspect()
         if not state or not state["running"]:
             logs = self.docker("logs", "--tail", "20", self.container, check=False)
@@ -209,10 +271,7 @@ class Container:
                                  f"{(logs.stdout + logs.stderr).strip()}")
         self.pid_file.write_text(f"{state['pid']}\n")
         where = f"; data in {data}" if data is not None else ""
-        print(f"{self.name}: started {self.spec['image']} (pid {state['pid']}){where}")
-        if data is not None and not self.env.get(self.spec["data"]["env"]):
-            print(f"{self.name}: set {self.spec['data']['env']}={data} for the benchmark "
-                  "to measure this directory's storage")
+        print(f"{self.name}: started {image} on {self.bind_host}:{self.port} (pid {state['pid']}){where}")
 
     def check(self) -> None:
         if recorded_pid(self.pid_file) is None:
@@ -240,29 +299,43 @@ class Container:
                 f"{'running' if state['running'] else 'stopped'} (pid {state['pid']})")
 
 
+def wait_until_ready(server: Container, timeout_sec: float) -> None:
+    """Poll ``check`` until the server answers; raise after ``timeout_sec``."""
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        try:
+            server.check()
+            print(f"{server.name}: ready")
+            return
+        except LifecycleError:
+            raise
+        except Exception as error:          # the server does not answer yet
+            if time.monotonic() > deadline:
+                raise LifecycleError(f"{server.name}: not ready after {timeout_sec:g} s "
+                                     f"({type(error).__name__}: {error})") from None
+            time.sleep(1)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m dblib.systems.lifecycle",
                                      description="Run a self-hosted system's server.")
     parser.add_argument("system")
     parser.add_argument("step", choices=(*STEPS, "status"))
+    parser.add_argument("--wait", type=float, nargs="?", const=240.0, default=None, metavar="SEC",
+                        help="with start: wait until the server answers (default 240 s)")
     args = parser.parse_args(argv)
     meta = load_system(args.system)
-    kind = lifecycle_kind(args.system, meta)
-    if kind is None:
-        print(f"{args.system} has no managed server (no server block or lifecycle scripts)", file=sys.stderr)
+    if lifecycle_kind(args.system, meta) is None:
+        print(f"{args.system} has no managed server (no server block in its system.json)", file=sys.stderr)
         return 2
-    if kind == "scripts":
-        if args.step == "status":
-            pid = recorded_pid(state_dir() / f"{args.system}.pid")
-            print(f"{args.system}: " + (f"running (pid {pid})" if pid else "not running"))
-            return 0
-        return 0 if run_step(args.system, args.step) else 1
     server = Container(args.system, meta)
     try:
         if args.step == "status":
             print(server.status())
         else:
             getattr(server, args.step)()
+            if args.step == "start" and args.wait is not None:
+                wait_until_ready(server, args.wait)
     except LifecycleError as error:
         print(str(error), file=sys.stderr)
         return 1

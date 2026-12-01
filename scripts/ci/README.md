@@ -20,7 +20,7 @@ These changes start no worker:
 - A direct push to `main`. The plan job asks GitHub for the pull request whose merge commit is the pushed commit. Without one, nothing runs.
 - A change to Markdown files only.
 - A change outside `dblib/systems/<system>/`: shared engine code, the benchmark harness, tests, and this directory. See [Comparability](#comparability).
-- A change to a hosted system or to a package without a connector. The workers hold no service credential.
+- A change to a hosted system, to a package without a connector, or to a self-hosted package without a `server` block in its `system.json`. The workers hold no service credential, and they start a server only as the container that block names.
 
 The workflow always measures the commit that GitHub reports for the event (`github.sha`). It never checks out a pull request head or a ref from an input.
 
@@ -68,7 +68,7 @@ For Microbench, each scale needs at least one grid point. The points of an axis 
 | `alpha` | `t3a.xlarge` | 64 GiB gp3 | 64 GiB gp3 | 300 min |
 | `prod` | `c8i.4xlarge` | 64 GiB gp3 | 500 GiB gp3 | 600 min |
 
-Each worker is a fresh Ubuntu 24.04 x86_64 VM for one system. The data disk is XFS with reflink and holds only the database. `worker.sh` mounts it at the data directory that the connector of the system reports in `scope()["data_dir"]`, so a new system needs no change here. The deadline follows the phase, not the row.
+Each worker is a fresh Ubuntu 24.04 x86_64 VM for one system. The data disk is XFS with reflink and holds only the database. `worker.sh` mounts it at the data directory that the connector of the system reports in `scope()["data_dir"]`, so a new system needs no change here. `measure.py` starts the system's server through `dblib.systems.lifecycle`: the container of its `server` block, with host networking and that data directory mounted, and before it the package's `install` script if it has one. The connector's data directory must be a plain path under `/home/ubuntu` and empty. The deadline follows the phase, not the row.
 
 ## Jobs
 

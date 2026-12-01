@@ -5,7 +5,7 @@ Plot per-operation latency of the microbenchmark, one bar per backend.
 Reads every result parquet under the given directories (the files
 runner2.py and scripts/run_single_thread_bench.sh write) and draws two
 panels: the data operations (READ, INSERT, UPDATE, DELETE, RANGE_READ,
-RANGE_UPDATE) and the branch operations (the nine verbs plus CONNECT).
+RANGE_UPDATE) and the branch operations the runner records.
 Bars are median latency on a log axis with a whisker to the 95th
 percentile. A verb a backend does not implement is marked "n/a".
 

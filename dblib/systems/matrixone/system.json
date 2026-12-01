@@ -3,7 +3,25 @@
   "proprietary": "no",
   "hosted": "no",
   "tuned": "no",
-  "tags": ["Go", "MySQL protocol", "Copy-on-write branches"],
-  "requirements": "MatrixOne (mo-service) binary installed.",
-  "credentials": []
+  "tags": [
+    "Go",
+    "MySQL protocol",
+    "Copy-on-write branches"
+  ],
+  "requirements": "Docker; the server is the matrixorigin/matrixone image.",
+  "credentials": [],
+  "server": {
+    "image": "matrixorigin/matrixone:4.2.5",
+    "command": [
+      "/mo-service",
+      "-launch",
+      "/etc/launch/launch.toml"
+    ],
+    "data": {
+      "path": "/mo-data"
+    },
+    "resources": {
+      "nofile": 65536
+    }
+  }
 }

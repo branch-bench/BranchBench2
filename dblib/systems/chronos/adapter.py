@@ -32,7 +32,6 @@ run.
 
 import contextlib
 import datetime
-import getpass
 import decimal
 import os
 import random
@@ -81,9 +80,8 @@ except ImportError:  # pragma: no cover - the backend is optional
 
     ChronosBranchContext = None
 
-# Default: the OS user, which is libpq's default and the superuser that
-# dblib/systems/chronos/start creates (initdb runs as the calling user).
-PGSQL_USER = os.getenv("PGSQL_USER") or getpass.getuser()
+# Default: postgres, the superuser of the server's container (system.json).
+PGSQL_USER = os.getenv("PGSQL_USER") or "postgres"
 PGSQL_PASSWORD = os.getenv("PGSQL_PASSWORD", "")
 # CHRONOS_HOST/CHRONOS_PORT when Chronos's Postgres is not the one file_copy uses.
 PGSQL_HOST = (os.getenv("CHRONOS_HOST") or os.getenv("PGSQL_HOST")

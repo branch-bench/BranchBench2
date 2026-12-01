@@ -3,7 +3,25 @@
   "proprietary": "no",
   "hosted": "no",
   "tuned": "no",
-  "tags": ["C++", "MySQL protocol", "Copy-on-write branches"],
-  "requirements": "SeekDB (OceanBase) binary installed.",
-  "credentials": []
+  "tags": [
+    "C++",
+    "MySQL protocol",
+    "Copy-on-write branches"
+  ],
+  "requirements": "Docker; the server is the oceanbase/seekdb image.",
+  "credentials": [],
+  "server": {
+    "image": "oceanbase/seekdb:1.4.0-100000172026082615",
+    "command": [
+      "sh",
+      "-c",
+      "mkdir -p /tmp/seekdb && exec /usr/bin/seekdb --nodaemon --base-dir=/tmp/seekdb --data-dir=/var/lib/seekdb/store --port={port}"
+    ],
+    "data": {
+      "path": "/var/lib/seekdb/store"
+    },
+    "resources": {
+      "nofile": 65536
+    }
+  }
 }

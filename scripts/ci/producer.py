@@ -175,15 +175,15 @@ def load_grid(root: Path) -> ModuleType:
 
 
 def self_hosted(root: Path, system: str) -> bool:
-    """True when the package can run on a worker that holds no service credential."""
+    """True when a worker can run the package: it is self-hosted, has a
+    connector, and declares its server's container (a "server" block)."""
     package = root / "dblib" / "systems" / system
     metadata = package / "system.json"
-    return (
-        SYSTEM_KEY_RE.fullmatch(system) is not None
-        and metadata.is_file()
-        and (package / "connector.py").is_file()
-        and json.loads(metadata.read_text(encoding="utf-8")).get("hosted") == "no"
-    )
+    if (SYSTEM_KEY_RE.fullmatch(system) is None or not metadata.is_file()
+            or not (package / "connector.py").is_file()):
+        return False
+    meta = json.loads(metadata.read_text(encoding="utf-8"))
+    return meta.get("hosted") == "no" and "server" in meta
 
 
 def changed_systems(paths: Sequence[str]) -> list[str]:
