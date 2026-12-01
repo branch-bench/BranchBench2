@@ -11,7 +11,8 @@ scenario, and writes the operation rows to parquet plus an e2e stats JSON
 with the support summary, the invariant results, the logical work counters
 and the scenario's own metrics. Deleting the database is the embedding
 application's job, so the last storage point is taken after gc. The CLI
-prepares its own database from backend and database_setup in the config.
+prepares its own database on the system named by --backend, from
+database_setup in the config.
 Existing databases skip schema and seed initialization. SQL dumps retain
 the original behavior: load the dump, then apply schema and seed data.
 """
@@ -45,30 +46,36 @@ from macrobench.scenarios import (  # noqa: F401 (registers the scenarios)
     ScenarioContext,
     ScenarioStopped,
     create_scenario,
+    load_params,
+    scenario_key as scenario_key_of,
 )
+from macrobench.scenarios.params import params_to_dict
 from macrobench.tpcc import SpineLoad
 from dblib.db_api import native_only
 from microbench.runner2 import SharedProgress
 
 
-def load_config(path: str) -> tp.MacroBenchConfig:
+def load_run_config(path: str):
+    """(config, params): the parsed config and the scenario's Params
+    instance with the intensity multipliers applied."""
     config = tp.MacroBenchConfig()
     with open(path, "r") as f:
         text_format.Parse(f.read(), config)
     if not config.run_id:
         raise ValueError("run_id is required")
-    if config.workload.WhichOneof("scenario") is None:
-        raise ValueError("workload must set one scenario (rl_env, context_mgmt, ...)")
-    if (config.workload.HasField("multi_agent")
-            and config.workload.multi_agent.resolution_policy == tp.ResolutionPolicy.LLM_ASSISTED):
-        raise ValueError("multi_agent.resolution_policy LLM_ASSISTED is not implemented yet")
-    scaled = apply_intensity(config.workload)
+    key, params = load_params(config)
+    scaled = apply_intensity(config.workload, SCENARIOS[key], params)
     if scaled:
         w = config.workload
         print(f"Intensity: branch x{w.branch_intensity or 1.0}, data x{w.data_intensity or 1.0}")
         for name, (before, after) in scaled.items():
             print(f"  {name}: {before} -> {after}")
-    return config
+    return config, params
+
+
+def load_config(path: str) -> tp.MacroBenchConfig:
+    """The parsed config with the intensity multipliers applied."""
+    return load_run_config(path)[0]
 
 
 def _flush_to_disk(suite):
@@ -80,7 +87,7 @@ DEFAULT_OP_STALL_SEC = 600.0
 
 
 class StallWatchdog(threading.Thread):
-    """Cancels any single operation (a verb or an exec) that has been
+    """Cancels any single operation (a branch operation or an exec) that has been
     running for longer than ``threshold``: the operation fails with a
     note naming the stall, and the workflow goes on, so what follows
     (later failures, invariant results) is recorded too. Checks every
@@ -146,7 +153,8 @@ def storage_sample_interval(config, cli_value) -> float:
 
 
 def implementation_report(suite_type) -> dict:
-    """How a suite realises each verb (native, simulated or unsupported)."""
+    """How a suite realises each branch operation (native, composed, simulated
+    or unsupported). The key stays "verbs": the leaderboard reads it."""
     return {
         "verbs": suite_type.implementation(),
         "notes": dict(suite_type.IMPLEMENTATION_NOTES),
@@ -192,7 +200,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run a macrobenchmark scenario.")
     parser.add_argument("--config", required=True, help="MacroBenchConfig textproto")
     parser.add_argument("--outdir", default="/tmp/run_stats", help="parquet/json output dir")
-    parser.add_argument("--backend", help="Database integration (overrides the config backend)")
+    parser.add_argument("--backend", help="The system to run on: a key under dblib/systems/ (required by the CLI)")
     parser.add_argument("--db-name", help="Database name (overrides database_setup.db_name)")
     parser.add_argument("--no-progress", action="store_true")
     parser.add_argument("--measure-storage", action="store_true",
@@ -200,7 +208,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-runtime-sec", type=int, default=0,
                         help="Cap the scenario runtime in seconds (0 = no limit).")
     parser.add_argument("--op-stall-sec", type=float, default=DEFAULT_OP_STALL_SEC,
-                        help="Cancel one operation (verb or exec) once it has run longer than "
+                        help="Cancel one operation (branch operation or exec) once it has run longer than "
                              "this many seconds; it fails and the run goes on "
                              f"(default {DEFAULT_OP_STALL_SEC:g}; 0 = off).")
     parser.add_argument("--storage-sample-interval", type=float, default=None,
@@ -209,34 +217,34 @@ def _argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_args(argv: list[str] | None) -> tuple[argparse.Namespace, tp.MacroBenchConfig]:
+def _load_args(argv: list[str] | None) -> tuple[argparse.Namespace, tp.MacroBenchConfig, object]:
     parser = _argument_parser()
     args = parser.parse_args(argv)
     try:
-        config = load_config(args.config)
+        config, params = load_run_config(args.config)
     except (OSError, text_format.ParseError, ValueError) as error:
         parser.error(str(error))
     if args.measure_storage:
         config.measure_storage = True
-    return args, config
+    return args, config, params
 
 
 def run(argv: list[str], *, target: PreparedTarget, system_name: str) -> dict:
     """Run one scenario on ``target`` and return its e2e stats."""
-    args, config = _load_args(argv)
-    return _run(args, config, target=target, system_name=system_name)
+    args, config, params = _load_args(argv)
+    return _run(args, config, params, target=target, system_name=system_name)
 
 
-def _run(args: argparse.Namespace, config: tp.MacroBenchConfig, *,
+def _run(args: argparse.Namespace, config: tp.MacroBenchConfig, params, *,
          target: PreparedTarget, system_name: str,
          _finalize_result: Callable[[dict, object], None] | None = None) -> dict:
-    scenario_key = config.workload.WhichOneof("scenario")
+    scenario_key = scenario_key_of(config)
     print(f"Run ID: {config.run_id}")
     print(f"System: {system_name}")
     print(f"Scenario: {scenario_key}")
     print(f"Schema: base={tp.BaseSchema.Name(config.schema.base)} "
           f"W={config.schema.scale_factor or 1}")
-    print(f"Params: {MessageToDict(getattr(config.workload, scenario_key))}")
+    print(f"Params: {params_to_dict(params)}")
     print(f"Branch ops: {MessageToDict(config.workload.branch_ops)}")
     print(f"Data ops: {MessageToDict(config.workload.data_ops)}")
     if config.measure_storage:
@@ -281,7 +289,7 @@ def _run(args: argparse.Namespace, config: tp.MacroBenchConfig, *,
                                    fail_fast=config.invariants.fail_fast)
     ctx = ScenarioContext(config=config, suite_factory=suite_factory,
                           collector=collector, spine=target.root_ref,
-                          invariants=invariants, log=print)
+                          invariants=invariants, log=print, params=params)
     scenario = create_scenario(ctx)
     scenario.validate()
     ctx.work.expected = int(scenario.total_units())
@@ -390,7 +398,7 @@ def _run(args: argparse.Namespace, config: tp.MacroBenchConfig, *,
         if status == "completed" and stopped:
             status = "interrupted"
         if ctx.unsupported_abort:
-            # The first unsupported verb ended the run (see scenarios/base.py).
+            # The first unsupported branch operation ended the run (see scenarios/base.py).
             status = f"unsupported: {ctx.unsupported_abort}"
         # The scenario ran to its end, but an operation the watchdog
         # cancelled never finished: the workflow is incomplete.
@@ -436,6 +444,8 @@ def _run(args: argparse.Namespace, config: tp.MacroBenchConfig, *,
             "seed": ctx.seed,
             "schema": MessageToDict(config.schema),
             "workload": MessageToDict(config.workload),
+            # The scenario's effective parameters (after intensity scaling).
+            "params": params_to_dict(params),
             "setup": seed_stats,
             "capabilities": target.suite_type.capabilities(),
             "implementation": implementation_report(target.suite_type),
@@ -494,8 +504,10 @@ def _run(args: argparse.Namespace, config: tp.MacroBenchConfig, *,
 
 def main(argv: list[str] | None = None) -> dict:
     """Prepare the configured database, run the scenario, and clean up."""
-    args, config = _load_args(argv)
-    backend = args.backend or tp.Backend.Name(config.backend)
+    args, config, params = _load_args(argv)
+    if not args.backend:
+        _argument_parser().error("--backend is required (a key under dblib/systems/, e.g. dolt)")
+    backend = args.backend
     if args.db_name is not None:
         config.database_setup.db_name = args.db_name
     connector, database, target = prepare_database(
@@ -533,7 +545,7 @@ def main(argv: list[str] | None = None) -> dict:
         print(f"Storage after cleanup: {after_cleanup} bytes")
 
     try:
-        return _run(args, config, target=target, system_name=backend.upper(),
+        return _run(args, config, params, target=target, system_name=backend.upper(),
                     _finalize_result=finalize_result)
     finally:
         cleanup()

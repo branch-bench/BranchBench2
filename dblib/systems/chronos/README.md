@@ -1,6 +1,6 @@
 # Chronos backend — `chronos`
 
-The adapter lives in the engine at `dblib/systems/chronos/adapter.py`. Its database lifecycle is in `dblib/systems/chronos/connector.py`. This folder holds system metadata, server scripts, and deployment notes.
+This package contains the Chronos adapter, connector, metadata, and the `install` script that builds the Chronos library.
 
 [Chronos](https://github.com/mitdbg/chronos) (arXiv:2609.14889) is a
 bolt-on branching library, not a server: every registered table lives once
@@ -13,15 +13,29 @@ version at the writer's interval. The library speaks its own Python API
 (`ChronosBranchContext`: `create_branch`, `checkout` sessions with
 `query`/`execute`, `create_checkpoint`, `diff`, `merge_apply`,
 `delete_branch`) and runs the application's SQL itself over a parsed
-subset. `dblib/systems/chronos/adapter.py` in the engine is an adapter between that API and the suite.
+subset. `adapter.py` here is an adapter between that API and the suite.
 
-Setup: the backend uses the same PostgreSQL server as `file_copy`
-(`PGSQL_*`), one database per run, and needs the optional dependency
+Setup: the library runs on a PostgreSQL 18 server, the `postgres:18.6`
+container in `system.json`, with one database per run:
+
+```bash
+uv run python -m dblib.systems.lifecycle chronos install       # the image, and the library below
+uv run python -m dblib.systems.lifecycle chronos start --wait  # stop: ... chronos stop
+```
+
+The server listens on `CHRONOS_PORT`, else `PGSQL_PORT` (5433), and keeps
+its data in `CHRONOS_DATA_DIR`, else `PGSQL_DATA_DIR` (`~/pg_chronos/data`);
+the adapter connects as `PGSQL_USER` (`postgres`, the container's superuser)
+on `CHRONOS_HOST`, else `PGSQL_HOST`. It runs with
+`max_locks_per_transaction = 1024`, which full-size runs need (see below),
+and the other settings in `system.json`. `file_copy` defaults to the same
+port, so give one of the two another port to run both at once. The driver
+needs the optional dependency
 (`uv sync --extra chronos`, a source build of `chronos-core` pinned to the
 commit the backend was written against; it needs `libpq-dev`, `libboost-dev`,
 `libsqlite3-dev`, `python3-dev` and a C++17 compiler). The run's schema and
 seed data are loaded as ordinary PostgreSQL tables with full SQL; the first
-versioning verb *adopts* them: every table is registered with Chronos (its
+versioning branch operation *adopts* them: every table is registered with Chronos (its
 rows copied into the interval table, a table without a primary key gets a
 synthetic `_bb_rowid` key, the original is dropped) — the integration path
 the Chronos documentation describes. From then on every statement goes
@@ -32,23 +46,27 @@ columns on branches; in that mode Chronos refuses its native
 its native diff and bulk-write primitives. `DBToolSuite.implementation()`
 records which is which:
 
-- `branch()` (composed): `create_checkpoint` on the parent (the fork base,
+- `branch()` (native): `create_checkpoint` on the parent (the fork base,
   kept for later merges) and `create_branch_from_checkpoint`; a fork from a
   commit forks from that commit's checkpoint. Both are metadata
   transactions. Chronos has no checkpoint deletion, so fork bases and
   commits pin their versions for the run.
-- `commit()` (composed): `create_checkpoint` (an immutable interval split;
+- `commit()` (native): `create_checkpoint` (an immutable interval split;
   a commit ref is a read-only session on it) plus a row in the `_bb_log`
   bookkeeping table, which `log()` reads (simulated: Chronos keeps no
   commit history).
-- `diff()` (composed): `ChronosBranchContext.diff` between two branches; a
-  commit ref is read through a temporary branch forked from its checkpoint.
+- `diff()` (simulated): a state comparison in SQL on the server. For each
+  table, the interval rows live at each ref's branch point are full-joined
+  on the primary key and counted as added, deleted or modified. Chronos's
+  own `ChronosBranchContext.diff` walks version history (a key inserted and
+  removed between the two points comes back as modified) and can miss keys,
+  so it is used only in native-only mode.
 - `merge()`, `rebase()` (simulated): a three-way merge in the shim —
   native `diff(base, source)` and `diff(base, target)` against the fork or
   last sync checkpoint, conflicts compared by key, the changes applied with
   native `upsert_rows`/`delete_keys`, tables and columns added on the
   source replayed as DDL on the target (a differing key or type is a schema
-  conflict and fails the verb). After a merge or rebase the source gets a
+  conflict and fails the branch operation). After a merge or rebase the source gets a
   sync checkpoint that becomes the next base. `rebase()` is the same merge
   with the upstream as the source (the branch's own changes are "theirs").
 - `revert()` (simulated): the inverse of the diff between the commit's

@@ -10,7 +10,7 @@ database microbenchmarks with clear separation of concerns:
 - Result collection and reporting
 
 Standalone usage:
-    python -m microbench.runner2 --config task.textproto --output-dir results
+    python -m microbench.runner2 --backend dolt --config task.textproto --output-dir results
 
 Embedding applications can supply a dblib.target.PreparedTarget:
     from microbench import runner2
@@ -61,13 +61,6 @@ from microbench.operations import (
     BranchCreateOperation,
     BranchConnectOperation,
     BranchDeleteOperation,
-    BranchCommitOperation,
-    BranchDiffOperation,
-    BranchLogOperation,
-    BranchMergeOperation,
-    BranchRebaseOperation,
-    BranchRevertOperation,
-    BranchResetOperation,
     AddIndexOperation,
     RemoveIndexOperation,
     VacuumOperation,
@@ -84,17 +77,6 @@ from microbench.operations import (
     SetNotNullOperation,
     ExpandContractOperation,
 )
-
-# Git-like verbs measured on a state the operation prepares itself
-VERB_OPERATIONS = frozenset({
-    tp.OperationType.BRANCH_COMMIT,
-    tp.OperationType.BRANCH_DIFF,
-    tp.OperationType.BRANCH_LOG,
-    tp.OperationType.BRANCH_MERGE,
-    tp.OperationType.BRANCH_REBASE,
-    tp.OperationType.BRANCH_REVERT,
-    tp.OperationType.BRANCH_RESET,
-})
 
 # Utility imports
 from microbench.datagen import DynamicDataGenerator
@@ -223,10 +205,6 @@ class BenchmarkConfig:
     @property
     def ddl_config(self) -> tp.DdlConfig:
         return self._proto.operation_benchmark.ddl_config
-
-    @property
-    def branch_op_config(self) -> tp.BranchOpConfig:
-        return self._proto.operation_benchmark.branch_op_config
 
     def __str__(self) -> str:
         return (
@@ -1119,19 +1097,6 @@ class OperationRunner:
             tp.OperationType.DELETE,
         ]:
             return OperationRegistry.create(op_type, table_name=table_name)
-        elif op_type == tp.OperationType.BRANCH_LOG:
-            cfg = self.config.branch_op_config
-            return OperationRegistry.create(
-                op_type, table_name=table_name,
-                changes_per_op=cfg.changes_per_op or 1,
-                history_commits=cfg.history_commits or 10,
-                log_limit=cfg.log_limit or 10,
-            )
-        elif op_type in VERB_OPERATIONS:
-            return OperationRegistry.create(
-                op_type, table_name=table_name,
-                changes_per_op=self.config.branch_op_config.changes_per_op or 1,
-            )
         else:
             # Branch operations and others without parameters
             return OperationRegistry.create(op_type)
@@ -1351,19 +1316,6 @@ class AsyncOperationRunner:
             tp.OperationType.DELETE,
         ]:
             return OperationRegistry.create(op_type, table_name=table_name)
-        elif op_type == tp.OperationType.BRANCH_LOG:
-            cfg = self.config.branch_op_config
-            return OperationRegistry.create(
-                op_type, table_name=table_name,
-                changes_per_op=cfg.changes_per_op or 1,
-                history_commits=cfg.history_commits or 10,
-                log_limit=cfg.log_limit or 10,
-            )
-        elif op_type in VERB_OPERATIONS:
-            return OperationRegistry.create(
-                op_type, table_name=table_name,
-                changes_per_op=self.config.branch_op_config.changes_per_op or 1,
-            )
         else:
             # Branch operations and others without parameters
             return OperationRegistry.create(op_type)
@@ -1982,12 +1934,8 @@ class ResultManager:
         # Write main parquet file
         self.result_collector.write_to_parquet()
 
-        # Write summary JSON
+        # Write summary JSON (it also holds the failures the driver raised)
         self._write_summary_json()
-
-        # Write failure details if any failures occurred
-        if self.result_collector.failed_operations:
-            self._write_failures_json()
 
     def _write_summary_json(self) -> None:
         """Write summary JSON with throughput metrics."""
@@ -2012,6 +1960,9 @@ class ResultManager:
             "data_throughput": self.metrics["data_throughput"],
             "support": self.metrics.get("support", {}),
         }
+        failures = self._failure_groups()
+        if failures:
+            summary["failures"] = failures
         # Server behaviour the backend worked around (retries and the like)
         observed = getattr(self.target.suite_type, "OBSERVED", None)
         if observed:
@@ -2031,29 +1982,25 @@ class ResultManager:
 
         print(f"Summary written to: {summary_path}")
 
-    def _write_failures_json(self) -> None:
-        """Write detailed failure information to a separate JSON file."""
-        failures_data = {
-            "run_id": self.config.run_id,
-            "backend": self.system_name,
-            "operation": self.config.operation_name,
-            "total_failures": len(self.result_collector.failed_operations),
-            "failures": self.result_collector.failed_operations,
-        }
+    MAX_FAILURE_GROUPS = 50
 
-        # Build filename
-        filename_parts = [
-            self.config.run_id,
-            self.config.operation_name,
-            f"threads{self.config.num_threads}",
-        ]
-        failures_filename = "_".join(filename_parts) + "_failures.json"
-        failures_path = os.path.join(self.output_dir, failures_filename)
-
-        with open(failures_path, "w") as f:
-            json.dump(failures_data, f, indent=2)
-
-        print(f"Failure details written to: {failures_path}")
+    def _failure_groups(self) -> list:
+        """The failures the driver raised during the run, grouped by error:
+        an operation that raises before or outside an API call leaves no row
+        in the parquet, so this is the only record of why it failed. Each
+        group has the error, how often it occurred, on how many threads, and
+        the first operation it hit. The commonest come first."""
+        groups: dict = {}
+        for failure in self.result_collector.failed_operations:
+            key = (failure["error_type"], failure["error_message"])
+            group = groups.setdefault(key, {
+                "error_type": key[0], "error_message": key[1], "count": 0,
+                "threads": set(), "first_operation_number": failure["operation_number"],
+            })
+            group["count"] += 1
+            group["threads"].add(failure["thread_id"])
+        ranked = sorted(groups.values(), key=lambda g: -g["count"])[:self.MAX_FAILURE_GROUPS]
+        return [{**g, "threads": len(g["threads"])} for g in ranked]
 
 
 # ============================================================================
@@ -2075,13 +2022,6 @@ def register_all_operations() -> None:
     OperationRegistry.register(tp.OperationType.BRANCH_CREATE, BranchCreateOperation)
     OperationRegistry.register(tp.OperationType.BRANCH_CONNECT, BranchConnectOperation)
     OperationRegistry.register(tp.OperationType.BRANCH_DELETE, BranchDeleteOperation)
-    OperationRegistry.register(tp.OperationType.BRANCH_COMMIT, BranchCommitOperation)
-    OperationRegistry.register(tp.OperationType.BRANCH_DIFF, BranchDiffOperation)
-    OperationRegistry.register(tp.OperationType.BRANCH_LOG, BranchLogOperation)
-    OperationRegistry.register(tp.OperationType.BRANCH_MERGE, BranchMergeOperation)
-    OperationRegistry.register(tp.OperationType.BRANCH_REBASE, BranchRebaseOperation)
-    OperationRegistry.register(tp.OperationType.BRANCH_REVERT, BranchRevertOperation)
-    OperationRegistry.register(tp.OperationType.BRANCH_RESET, BranchResetOperation)
 
     # DDL operations
     OperationRegistry.register(tp.OperationType.DDL_ADD_INDEX, AddIndexOperation)
@@ -2139,7 +2079,7 @@ def main(argv: list[str] | None = None) -> dict:
     parser = argparse.ArgumentParser(description="Run database microbenchmarks from task2 config.")
     parser.add_argument("--config", required=True, help="TaskConfig textproto")
     parser.add_argument("--output-dir", default="/tmp/run_stats")
-    parser.add_argument("--backend", help="Database integration (overrides the config backend)")
+    parser.add_argument("--backend", required=True, help="The system to run on: a key under dblib/systems/")
     parser.add_argument("--db-name", help="Database name (overrides database_setup.db_name)")
     args = parser.parse_args(argv)
     task = tp.TaskConfig()
@@ -2149,7 +2089,7 @@ def main(argv: list[str] | None = None) -> dict:
         BenchmarkConfig(task)
     except (OSError, text_format.ParseError, ValueError) as error:
         parser.error(str(error))
-    backend = args.backend or tp.Backend.Name(task.backend)
+    backend = args.backend
     if args.db_name is not None:
         task.database_setup.db_name = args.db_name
     if task.database_setup.WhichOneof("source") == "sql_dump":

@@ -2,22 +2,6 @@ syntax = "proto3";
 
 package microbench2;
 
-// Built-in integrations selectable by the CLI. Embedding applications can
-// supply a PreparedTarget instead. New integrations also work via --backend.
-enum Backend {
-  NEON = 0;
-  DOLT = 1;
-  XATA = 3;
-  FILE_COPY = 4;
-  DOLT_MYSQL = 7;
-  SEEKDB = 8;
-  MATRIXONE = 9;
-  CHRONOS = 10;
-  BAUPLAN = 11;
-  TERMINUSDB = 12;
-  
-}
-
 // Operation types for benchmarking
 enum OperationType {
   // CRUD operations
@@ -32,15 +16,9 @@ enum OperationType {
   BRANCH_CREATE = 10;
   BRANCH_CONNECT = 11;
   BRANCH_DELETE = 12;
-  // The remaining git-like verbs. Each timed op runs on a state prepared
-  // untimed (see BranchOpConfig).
-  BRANCH_COMMIT = 13;
-  BRANCH_DIFF = 14;
-  BRANCH_LOG = 15;
-  BRANCH_MERGE = 16;
-  BRANCH_REBASE = 17;
-  BRANCH_REVERT = 18;
-  BRANCH_RESET = 19;
+  // 13-19 were commit, diff, log, merge, rebase, revert and reset on a state
+  // this runner prepared; microbench/verbs measures those operations.
+  reserved 13 to 19;
 
   // DDL operations (extensible)
   DDL_ADD_INDEX = 20;
@@ -120,18 +98,6 @@ message DdlConfig {
   string check_expression = 10; // for ADD_CHECK, e.g. "quantity > 0"
 }
 
-// Configuration for the git-like verbs (BRANCH_COMMIT .. BRANCH_RESET)
-message BranchOpConfig {
-  // Rows inserted (untimed) into each side the verb then works on: the
-  // commit's working set, the child a diff/merge/rebase carries, the
-  // commit a revert undoes, the changes a reset discards. Default 1.
-  int32 changes_per_op = 1;
-  // Commits made (untimed) on the branch before BRANCH_LOG. Default 10.
-  int32 history_commits = 2;
-  // ``limit`` passed to log(). Default 10.
-  int32 log_limit = 3;
-}
-
 // Single operation benchmark configuration
 message OperationBenchmark {
   OperationType operation = 1;
@@ -144,13 +110,17 @@ message OperationBenchmark {
   // Operation-specific configuration
   RangeConfig range_config = 4;  // For RANGE operations
   DdlConfig ddl_config = 5;      // For DDL operations
-  BranchOpConfig branch_op_config = 7;  // For BRANCH_COMMIT .. BRANCH_RESET
+  reserved 7;
+  reserved "branch_op_config";
 }
 
 // Main task configuration
 message TaskConfig {
   string run_id = 1;
-  optional Backend backend = 2;  // Presence prevents an implicit NEON default.
+  // The system is not part of a config: the CLI takes it as --backend
+  // (a key under dblib/systems/). Field 2 named it until 0.2.
+  reserved 2;
+  reserved "backend";
   string table_name = 3;
   DatabaseSetup database_setup = 4;
 

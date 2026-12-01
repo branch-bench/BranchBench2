@@ -9,6 +9,9 @@ from dblib.connector import Connector, DatabaseHandle
 from . import adapter as seekdb
 
 
+UNDO_RETENTION_SEC = 86400
+
+
 class SeekDB(Connector):
     """SeekDB (OceanBase) over the MySQL protocol: backend seekdb."""
 
@@ -23,6 +26,10 @@ class SeekDB(Connector):
 
     def provision(self, db: str) -> DatabaseHandle:
         with closing(seekdb.connect()) as conn, conn.cursor() as cur:
+            # Branches read past versions; the default retention (30 min) is
+            # shorter than a scenario. A server-wide setting, applied here so
+            # it holds however the server was started.
+            cur.execute(f"ALTER SYSTEM SET undo_retention = {UNDO_RETENTION_SEC}")
             cur.execute(f"CREATE DATABASE {seekdb._quote(db)}")
         return DatabaseHandle(db, seekdb.MAIN_BRANCH)
 

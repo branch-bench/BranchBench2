@@ -297,3 +297,28 @@ def test_verbs_run_measures_one_point_on_the_target(tmp_path):
     assert stats["points"] and all(p["status"] == "ok" and p["failed"] == 0 for p in stats["points"])
     assert (tmp_path / "micro_verbs_fake_w1_stats.json").is_file()
     assert suite.list_branches() == ["main"], "every point's branch was dropped again"
+
+
+def test_micro_summary_holds_the_failures_the_driver_raised(tmp_path):
+    """An operation that raises outside an API call leaves no parquet row; the
+    summary groups those failures, and no separate failures file is written."""
+    import types
+
+    from microbench.runner2 import ResultManager
+
+    def failure(thread, number, kind="ValueError", message="No existing keys found for read operation"):
+        return {"thread_id": thread, "error_type": kind, "error_message": message,
+                "operation_number": number, "timestamp": 0.0}
+
+    manager = ResultManager.__new__(ResultManager)
+    manager.result_collector = types.SimpleNamespace(failed_operations=[
+        failure(1, 9, "RuntimeError", "boom"), failure(1, 3), failure(1, 4), failure(2, 3)])
+    assert manager._failure_groups() == [
+        {"error_type": "ValueError", "error_message": "No existing keys found for read operation",
+         "count": 3, "threads": 2, "first_operation_number": 3},
+        {"error_type": "RuntimeError", "error_message": "boom", "count": 1, "threads": 1,
+         "first_operation_number": 9},
+    ]
+    manager.result_collector.failed_operations = []
+    assert manager._failure_groups() == []
+    assert not hasattr(ResultManager, "_write_failures_json")

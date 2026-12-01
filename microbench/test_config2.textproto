@@ -2,7 +2,6 @@
 # This demonstrates a simple READ operation benchmark with branch setup.
 
 run_id: "test_read_benchmark"
-backend: DOLT
 table_name: "customer"
 scale_factor: 1
 

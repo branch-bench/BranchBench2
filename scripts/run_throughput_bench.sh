@@ -21,6 +21,8 @@
 #   ./scripts/run_throughput_bench.sh dolt db.sql --sweep-proportional --threads-per-branch 1 --concurrent-requests 4
 
 set -e
+# Settings from <repo>/.env; the environment wins (scripts/load_env.sh).
+source "$(dirname "$0")/load_env.sh"
 
 # Parse arguments
 BACKEND=""
@@ -435,7 +437,6 @@ run_config() {
         cat > "$TEMP_CONFIG" << EOF
 # Auto-generated config for throughput benchmark (task2.proto)
 run_id: "${run_id}"
-backend: ${BACKEND_UPPER}
 table_name: "${TABLE_NAME}"
 scale_factor: 1
 
@@ -473,7 +474,7 @@ EOF
 
         # Run the benchmark
         echo "Starting benchmark..."
-        uv run python -m microbench.runner2 --config "$TEMP_CONFIG" --output-dir "$OUTPUT_DIR"
+        uv run python -m microbench.runner2 --backend "$BACKEND_LOWER" --config "$TEMP_CONFIG" --output-dir "$OUTPUT_DIR"
 
         cleanup_dropped_databases
 

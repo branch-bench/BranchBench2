@@ -1,17 +1,23 @@
 # Dolt (MySQL) backend — `dolt_mysql`
 
-The adapter lives in the engine at `dblib/systems/dolt_mysql/adapter.py`. Its database lifecycle is in `dblib/systems/dolt_mysql/connector.py`. This folder holds system metadata, server scripts, and deployment notes.
+This package contains the Dolt adapter, connector and metadata.
 
-Runs against Dolt's MySQL-compatible server (port 3306). Start it with:
+Runs against Dolt's MySQL-compatible server. Its server is the
+`dolthub/dolt-sql-server:2.4.2` container in `system.json`:
 
-`dolt sql-server --host 127.0.0.1 --port 3306 --data-dir ~/dolt/databases`
+```bash
+uv run python -m dblib.systems.lifecycle dolt_mysql start --wait   # stop: ... dolt_mysql stop
+```
 
-and set a commit identity (`dolt config --global --add user.name` / `user.email`).
+It listens on `DOLT_MYSQL_PORT` (3306) and keeps its databases in
+`DOLT_MYSQL_DATA_DIR` (`~/dolt/databases`); the adapter connects as
+`DOLT_MYSQL_USER` (`root`) with `DOLT_MYSQL_PASSWORD` (empty), on
+`DOLT_MYSQL_HOST`.
 
 The loader reads Postgres `pg_dump` files (e.g. `ch-w1.sql`) directly and
 converts them to MySQL, so no separate MySQL schema is needed.
 
 Supports single-threaded, multi-threaded, and async (`concurrent_requests > 1`)
-microbenchmark runs via `runner2.py`. In async mode each thread opens a pool
+microbenchmark runs via `python -m microbench.runner2`. In async mode each thread opens a pool
 of `concurrent_requests` connections; `exec_async()` checks out the target
 branch on a pooled connection the first time it is used there.

@@ -18,7 +18,7 @@ Options:
     -t, --tables     Specific tables to import (default: all)
 
 Example:
-    python import_csv.py /tmp/db-fork/tpcc-3 -U elaineang
+    python import_csv.py /tmp/db-fork/tpcc-3 -U postgres
     python import_csv.py /tmp/db-fork/tpcc-3 -H localhost -d mydb -U myuser -t customer orders
 """
 

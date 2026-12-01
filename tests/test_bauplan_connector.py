@@ -96,10 +96,10 @@ def test_bauplan_preflight_requires_s3_before_account_access(tmp_path) -> None:
     client.assert_not_called()
 
 
-def test_macro_cli_maps_bauplan_enum_to_its_connector(tmp_path) -> None:
+def test_macro_cli_runs_bauplan_through_its_connector(tmp_path) -> None:
     config = tmp_path / "macro.textproto"
     config.write_text(
-        'run_id: "bauplan_cli" backend: BAUPLAN '
+        'run_id: "bauplan_cli" '
         'database_setup { db_name: "bb_test" cleanup: true generated {} } '
         + CONFIGS["rl_env"]
     )
@@ -107,7 +107,7 @@ def test_macro_cli_maps_bauplan_enum_to_its_connector(tmp_path) -> None:
     prepared = (connector, mock.sentinel.database, mock.sentinel.target)
     with mock.patch.object(macro_runner, "prepare_database", return_value=prepared) as prepare, \
             mock.patch.object(macro_runner, "_run", return_value={}) as run:
-        macro_runner.main(["--config", str(config)])
+        macro_runner.main(["--config", str(config), "--backend", "bauplan"])
     prepare.assert_called_once_with("bauplan", mock.ANY)
     connector.delete_database.assert_called_once_with(mock.sentinel.database)
     assert run.call_args.kwargs["system_name"] == "BAUPLAN"

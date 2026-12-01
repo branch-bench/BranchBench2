@@ -3,7 +3,25 @@
   "proprietary": "no",
   "hosted": "no",
   "tuned": "no",
-  "tags": ["Go", "Postgres protocol", "Git-style branches"],
-  "requirements": "Doltgres and psql (libpq) on PATH.",
-  "credentials": []
+  "tags": [
+    "Go",
+    "Postgres protocol",
+    "Git-style branches"
+  ],
+  "requirements": "Docker; the server is the dolthub/doltgresql image. psql (libpq) on PATH to load SQL dumps.",
+  "credentials": [],
+  "server": {
+    "image": "dolthub/doltgresql:1.5.0",
+    "command": [
+      "sh",
+      "-c",
+      "mkdir -p /tmp/.dolt && printf '{\"user.name\":\"benchmark\",\"user.email\":\"benchmark@localhost\"}\\n' > /tmp/.dolt/config_global.json && printf 'listener:\\n  host: \"%s\"\\n  port: %s\\ndata_dir: \"/var/lib/doltgres\"\\n' '{host}' '{port}' > /tmp/config.yaml && exec doltgres --config /tmp/config.yaml -chdir /var/lib/doltgres"
+    ],
+    "data": {
+      "path": "/var/lib/doltgres"
+    },
+    "env": {
+      "HOME": "/tmp"
+    }
+  }
 }

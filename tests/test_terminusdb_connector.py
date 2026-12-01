@@ -26,7 +26,7 @@ def test_terminusdb_connector_provisions_and_opens_the_legacy_suite(tmp_path) ->
     client.call.assert_called_once_with(
         "POST",
         f"db/{terminusdb.TERMINUSDB_TEAM}/bb_test",
-        body={"label": "bb_test", "comment": "db-fork benchmark"},
+        body={"label": "bb_test", "comment": "BranchBench benchmark"},
     )
     client.close.assert_called_once_with()
     init.assert_called_once_with(request.result_collector, "bb_test", "main", True)
@@ -99,10 +99,10 @@ def test_terminusdb_statement_shapes_remain_available() -> None:
     assert plan.where == [(["id"], "=", [("param", "id")])]
 
 
-def test_micro_cli_maps_terminusdb_enum_to_its_connector(tmp_path) -> None:
+def test_micro_cli_runs_terminusdb_through_its_connector(tmp_path) -> None:
     config = tmp_path / "micro.textproto"
     config.write_text(
-        'run_id: "terminusdb_cli" backend: TERMINUSDB table_name: "t" '
+        'run_id: "terminusdb_cli" table_name: "t" '
         'database_setup { db_name: "bb_test" cleanup: true } '
         'operation_benchmark { operation: BRANCH_CREATE num_ops: 1 }'
     )
@@ -110,7 +110,7 @@ def test_micro_cli_maps_terminusdb_enum_to_its_connector(tmp_path) -> None:
     prepared.return_value.__enter__.return_value = mock.sentinel.target
     with mock.patch.object(runner2, "prepared_database", prepared), \
             mock.patch.object(runner2, "run", return_value={}) as run:
-        runner2.main(["--config", str(config)])
+        runner2.main(["--config", str(config), "--backend", "terminusdb"])
     prepared.assert_called_once_with("terminusdb", mock.ANY)
     run.assert_called_once_with(
         mock.ANY, mock.sentinel.target, "TERMINUSDB", "/tmp/run_stats"

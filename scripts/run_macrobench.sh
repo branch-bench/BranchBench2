@@ -8,7 +8,7 @@
 #       <scenario> <backend> [scale_factor]
 #
 # Arguments:
-#   scenario      rl_env | context_mgmt | multi_agent | dev_agent | ops_agent | data_agent
+#   scenario      a registered scenario key (python -m macrobench.scenarios --list)
 #   backend       dolt | dolt_mysql | seekdb | matrixone | bauplan | neon | xata | file_copy | chronos
 #   scale_factor  W warehouses for the generated CH-benCHmark data (default: the config's)
 #
@@ -26,7 +26,7 @@
 # of the scale factor and the intensity multipliers (3600 s at scale 1,
 # intensity 1); a run that reaches the cap is stopped and recorded as
 # interrupted, with its rows and stats written. --max-runtime-sec 0 lifts it.
-# Independently, one operation (a verb or an exec) running for more than
+# Independently, one operation (a branch operation or an exec) running for more than
 # --op-stall-sec (default 600) is cancelled: it is recorded FAILED with a
 # stall note and the run goes on (the e2e stats list the stalls).
 
@@ -36,16 +36,8 @@
 {
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-# Export .env so backend host/ssh settings (DBFORK_SERVER_HOST, DOLT_HOST,
-# SEEKDB_SSH, ...) reach every adapter, not only the two that load it
-# themselves. Variables already set in the environment win.
-if [[ -f "$REPO/.env" ]]; then
-    while IFS= read -r line; do
-        [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
-        k=${line%%=*}; v=${line#*=}; v=${v%\"}; v=${v#\"}
-        [[ -n "${!k:-}" ]] || export "$k=$v"
-    done < "$REPO/.env"
-fi
+# Settings from <repo>/.env; the environment wins (scripts/load_env.sh).
+source "$REPO/scripts/load_env.sh"
 
 MINI=false
 MEASURE_STORAGE=false
@@ -77,7 +69,7 @@ done
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
     echo "Usage: $0 [--mini] [--outdir DIR] [--max-runtime-sec N] [--op-stall-sec N] [--measure-storage] [--native-only] [--storage-sample-interval SEC] [--branch-intensity X] [--data-intensity Y] [--seed N] <scenario> <backend> [scale_factor]"
-    echo "  scenario:  rl_env | context_mgmt | multi_agent | dev_agent | ops_agent | data_agent"
+    echo "  scenario:  $( (cd "$REPO" && uv run -q python -m macrobench.scenarios --list --examples) | tr '\n' ' ')"
     echo "  backend:   dolt | dolt_mysql | seekdb | matrixone | bauplan | neon | xata | file_copy | chronos"
     exit 1
 fi
@@ -86,7 +78,8 @@ SCENARIO="$1"
 BACKEND="$2"
 SCALE="${3:-}"
 
-VALID_SCENARIOS="rl_env context_mgmt multi_agent dev_agent ops_agent data_agent"
+# The registered scenarios (examples included, so the template can be run by name).
+VALID_SCENARIOS="$( (cd "$REPO" && uv run -q python -m macrobench.scenarios --list --examples) | tr '\n' ' ')"
 if ! echo "$VALID_SCENARIOS" | grep -qw "$SCENARIO"; then
     echo "Error: invalid scenario '$SCENARIO' (one of: $VALID_SCENARIOS)"
     exit 1
@@ -97,7 +90,6 @@ if ! echo "$VALID_BACKENDS" | grep -qw "$BACKEND"; then
     exit 1
 fi
 
-BACKEND_UPPER=$(echo "$BACKEND" | tr '[:lower:]' '[:upper:]')
 if $MINI; then
     SUFFIX="_mini"
 else
@@ -113,7 +105,9 @@ fi
 TMP_CONFIG=$(mktemp /tmp/macrobench_$$_XXXXXX)
 trap 'rm -f "$TMP_CONFIG"' EXIT
 
-SED_ARGS=(-e "s|^run_id:.*|run_id: \"${RUN_ID}\"|" -e "s|^backend:.*|backend: ${BACKEND_UPPER}|")
+# The backend goes to the runner as --backend, so any system under
+# dblib/systems/ works without naming it in the config.
+SED_ARGS=(-e "s|^run_id:.*|run_id: \"${RUN_ID}\"|")
 if [[ -n "$SCALE" ]]; then
     SED_ARGS+=(-e "s|scale_factor: [0-9]*|scale_factor: ${SCALE}|")
 fi
@@ -142,7 +136,7 @@ fi
 
 echo "=== Macrobench Run ==="
 echo "  Scenario:  $SCENARIO${SUFFIX}"
-echo "  Backend:   $BACKEND_UPPER"
+echo "  Backend:   $BACKEND"
 echo "  Scale:     ${SCALE:-config default}"
 echo "  Intensity: branch x${BRANCH_INTENSITY:-1} data x${DATA_INTENSITY:-1}"
 echo "  Run ID:    $RUN_ID"
@@ -166,7 +160,7 @@ if $NATIVE_ONLY; then
     export DBFORK_NATIVE_ONLY=1
     echo "Native-only mode: simulated operations run as unsupported (the run ends at the first one)"
 fi
-PYTHONUNBUFFERED=1 uv run python -m macrobench.runner \
+PYTHONUNBUFFERED=1 uv run python -m macrobench.runner --backend "$BACKEND" \
     --config "$TMP_CONFIG" \
     --outdir "$OUTDIR" \
     --max-runtime-sec "$MAX_RUNTIME_SEC" \

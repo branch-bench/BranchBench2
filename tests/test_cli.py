@@ -33,11 +33,25 @@ def test_cli_help(module, flags):
 
 
 @pytest.mark.parametrize("message", [tp.TaskConfig, mtp.MacroBenchConfig])
-def test_backend_presence_distinguishes_explicit_neon(message):
-    config = message()
-    assert not config.HasField("backend")
-    text_format.Parse("backend: NEON", config)
-    assert config.HasField("backend") and config.backend == 0
+def test_a_config_does_not_name_the_system(message):
+    """The system is the CLI's --backend; a config that still names one is refused."""
+    assert "backend" not in message.DESCRIPTOR.fields_by_name
+    with pytest.raises(text_format.ParseError, match="backend"):
+        text_format.Parse("backend: DOLT", message())
+
+
+@pytest.mark.parametrize("runner,workload", [
+    (macro_runner, None), (runner2, 'operation_benchmark { num_ops: 1 }'),
+])
+def test_cli_requires_backend(tmp_path, runner, workload, capsys):
+    config = tmp_path / "config.textproto"
+    config.write_text('run_id: "cli_nobackend" database_setup { db_name: "cli_db" cleanup: true } '
+                      + (workload or CONFIGS["rl_env"]))
+    with mock.patch.object(connector, "load_connector") as load:
+        with pytest.raises(SystemExit) as caught:
+            runner.main(["--config", str(config)])
+    assert caught.value.code == 2 and "--backend" in capsys.readouterr().err
+    load.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -48,7 +62,6 @@ def test_backend_presence_distinguishes_explicit_neon(message):
 def test_bundled_macro_configs_select_a_cli_database(config_path):
     config = macro_runner.load_config(str(config_path))
 
-    assert config.HasField("backend") and config.backend == mtp.Backend.DOLT
     assert config.database_setup.db_name
     assert config.database_setup.cleanup is True
     assert config.database_setup.WhichOneof("source") == "generated"
@@ -59,7 +72,7 @@ def test_bundled_macro_config_runs_with_its_provider_and_setup():
     config = Path(macro_runner.__file__).parent / "configs" / "rl_env_mini.textproto"
     with mock.patch.object(connector, "load_connector", return_value=provider) as load, \
             mock.patch.object(macro_runner, "_run", return_value={}) as execute:
-        macro_runner.main(["--config", str(config)])
+        macro_runner.main(["--config", str(config), "--backend", "dolt"])
 
     load.assert_called_once_with("dolt", state_dir=None)
     provider.provision.assert_called_once_with("macro_rl_env_mini")
@@ -89,7 +102,7 @@ def test_bundled_micro_config_selects_a_cli_database(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with mock.patch.object(runner2, "prepared_database", prepared), \
             mock.patch.object(runner2, "run", return_value={}) as execute:
-        runner2.main(["--config", str(config_path)])
+        runner2.main(["--config", str(config_path), "--backend", "dolt"])
 
     backend, setup = prepared.call_args.args
     assert backend == "dolt"
@@ -99,7 +112,7 @@ def test_bundled_micro_config_selects_a_cli_database(tmp_path, monkeypatch):
     execute.assert_called_once_with(mock.ANY, target, "DOLT", "/tmp/run_stats")
 
 
-def test_micro_cli_defaults_to_neon_and_resolves_config_relative_dump(tmp_path, monkeypatch):
+def test_micro_cli_resolves_config_relative_dump(tmp_path, monkeypatch):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     dump = config_dir / "data.sql"
@@ -114,7 +127,7 @@ def test_micro_cli_defaults_to_neon_and_resolves_config_relative_dump(tmp_path, 
     monkeypatch.chdir(tmp_path)
     with mock.patch.object(runner2, "prepared_database", prepared), \
             mock.patch.object(runner2, "run", return_value={}) as execute:
-        runner2.main(["--config", str(config)])
+        runner2.main(["--config", str(config), "--backend", "neon"])
 
     backend, setup = prepared.call_args.args
     assert backend == "neon"
@@ -159,7 +172,7 @@ def test_macro_cli_defaults_to_neon_and_finalizes_before_writing(tmp_path):
                               side_effect=lambda _: events.append("sleep")) as sleep, \
             mock.patch.object(macro_runner.os, "sync", side_effect=lambda: events.append("sync")):
         result = macro_runner.main([
-            "--config", str(config), "--outdir", str(tmp_path), "--no-progress",
+            "--config", str(config), "--backend", "neon", "--outdir", str(tmp_path), "--no-progress",
             "--storage-sample-interval", "0",
         ])
 
@@ -214,11 +227,11 @@ def test_micro_cli_loads_dump_runs_target_and_cleans_up(tmp_path):
 def test_macro_cli_runs_configured_provider_and_cleans_up(tmp_path):
     provider, database = fake_connector(FakeSuite(rc.ResultCollector()))
     config = tmp_path / "config.textproto"
-    config.write_text('run_id: "cli_macro" backend: DOLT '
+    config.write_text('run_id: "cli_macro" '
                       'database_setup { db_name: "cli_db" cleanup: true generated {} } '
                       + CONFIGS["rl_env"])
     with mock.patch.object(connector, "load_connector", return_value=provider) as load:
-        result = macro_runner.main(["--config", str(config), "--outdir", str(tmp_path),
+        result = macro_runner.main(["--config", str(config), "--backend", "dolt", "--outdir", str(tmp_path),
                                     "--no-progress", "--storage-sample-interval", "0"])
 
     load.assert_called_once_with("dolt", state_dir=None)
@@ -231,7 +244,7 @@ def test_macro_cli_runs_configured_provider_and_cleans_up(tmp_path):
 def test_macro_cli_preserves_existing_database_when_cleanup_is_false(tmp_path):
     provider, database = fake_connector(FakeSuite(rc.ResultCollector()))
     config = tmp_path / "config.textproto"
-    config.write_text('run_id: "cli_existing" backend: NEON '
+    config.write_text('run_id: "cli_existing" '
                       'database_setup { db_name: "cli_db" existing_db { branch_id: "main" } } '
                       + CONFIGS["rl_env"])
     with mock.patch.object(connector, "load_connector", return_value=provider) as load, \
@@ -341,9 +354,9 @@ def test_cli_cleans_up_when_execution_raises(tmp_path, runner, command):
     else:
         config = tmp_path / "config.textproto"
         workload = 'operation_benchmark { num_ops: 1 }' if command == "micro" else CONFIGS["rl_env"]
-        config.write_text('run_id: "cli_failure" backend: DOLT '
+        config.write_text('run_id: "cli_failure" '
                           'database_setup { db_name: "cli_db" cleanup: true } ' + workload)
-        argv = ["--config", str(config)]
+        argv = ["--config", str(config), "--backend", "dolt"]
     execute_name = "run" if command == "micro" else "_run"
     with mock.patch.object(connector, "load_connector", return_value=provider), \
             mock.patch.object(runner, execute_name, side_effect=SystemExit(73)):

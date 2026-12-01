@@ -26,13 +26,8 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
-if [[ -f "$REPO/.env" ]]; then
-    while IFS= read -r line; do
-        [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
-        k=${line%%=*}; v=${line#*=}; v=${v%\"}; v=${v#\"}
-        [[ -n "${!k:-}" ]] || export "$k=$v"
-    done < "$REPO/.env"
-fi
+# Settings from <repo>/.env; the environment wins (scripts/load_env.sh).
+source "$REPO/scripts/load_env.sh"
 
 OUTROOT="run_stats/micro_verbs_$(date -u +%Y%m%d_%H%M)"
 SCALES="1,2,4,8"

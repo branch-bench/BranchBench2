@@ -23,7 +23,7 @@ A record holds what was measured and how the run ended. It carries no verdict.
 The importer classifies it. Raw engine output (logs and traces) stays in
 $DBFORK_STATE_DIR, by default ~/.cache/branchbench/runs.
 
-Each step starts the server with the system's packaged lifecycle scripts, runs
+Each step starts the server in the system's container (dblib.systems.lifecycle), runs
 the engine in a bounded child process on a database named after the run,
 deletes that database and proves that it is gone, and stops the server. Every
 database call runs in such a bounded helper (scripts/ci/measure_child.py). This
@@ -64,9 +64,10 @@ from google.protobuf.json_format import MessageToDict
 
 import measure_trace
 from dblib.connector import Connector, connector_names, load_connector
-from dblib.systems import load_system, system_catalog, system_dir, system_identity
+from dblib.systems import lifecycle as engine_lifecycle
+from dblib.systems import load_system, system_catalog, system_identity
 from macrobench import task_pb2 as tp
-from macrobench.scenarios import SCENARIOS
+from macrobench.scenarios import listed_keys
 from measure_child import (
     DATAOPS_DATASET,
     DATAOPS_OPERATIONS,
@@ -83,7 +84,7 @@ CHILD = Path(__file__).with_name("measure_child.py")
 # What a run imports or reads. A change here changes what the records measure.
 SOURCE_PATHS = ("dblib", "macrobench", "microbench", "util", "db_setup", "scripts/ci",
                 "build_protos.py", "pyproject.toml", "uv.lock")
-ENGINE = "db-fork"
+ENGINE = "branchbench"
 MACRO_SCHEMA_VERSION = 4
 MACRO_SUITE = "macro-1"
 VERBS_SUITE = "verbs-1"
@@ -252,20 +253,12 @@ def write_json(path: Path, payload: dict) -> None:
 
 
 def lifecycle(system: System, step: str, env: dict[str, str], timeout_sec: float = SCRIPT_TIMEOUT_SEC) -> bool:
-    """Run one packaged install, start, check or stop script. A missing script succeeds.
-
-    The script runs in its own session, and so does the server that start
-    leaves behind. A signal sent to the process group of this process then
-    cannot end the server before this process has deleted the run's database."""
-    script = system_dir(system.key) / step
-    if not script.exists():
-        return True
-    output = subprocess.DEVNULL if step == "check" else None
-    try:
-        return subprocess.run(["bash", str(script)], env=env, stdout=output, stderr=output, check=False,
-                              timeout=timeout_sec, start_new_session=True).returncode == 0
-    except subprocess.TimeoutExpired:
-        return False
+    """Run one step (install, start, check, stop) of the system's server, the
+    container its system.json declares. A step that fails or exceeds the limit
+    returns False. The server runs under the Docker daemon, so a signal sent to
+    the process group of this process cannot end it before this process has
+    deleted the run's database."""
+    return engine_lifecycle.run_step(system.key, step, env, timeout=timeout_sec, quiet=step == "check")
 
 
 def port_answers(scope: dict) -> bool:
@@ -618,12 +611,11 @@ def run_dataops(run: Run) -> None:
 def effective_config(scenario: str, preset: str, run_id: str) -> tuple[tp.MacroBenchConfig, dict]:
     """Return the engine's preset bound to this attempt, and the workload it
     describes: the same config without the run id. The child receives its
-    database from this process, so the preset's backend and database_setup
-    fields reach neither."""
+    database from this process, so the preset's database_setup reaches
+    neither."""
     config = tp.MacroBenchConfig()
     preset_file = files("macrobench").joinpath("configs", f"{scenario}{'_mini' if preset == 'mini' else ''}.textproto")
     text_format.Parse(preset_file.read_text(), config)
-    config.ClearField("backend")
     config.ClearField("database_setup")
     config.run_id = run_id
     if not config.invariants.disabled:
@@ -694,7 +686,7 @@ def run_campaign(run: Run, native_only: bool) -> None:
     campaign that stops early stays visible."""
     system = run.system
     started = utc_now()
-    campaign = {"id": secrets.token_hex(4), "preset": PHASES[run.phase].preset, "scenarios": list(SCENARIOS),
+    campaign = {"id": secrets.token_hex(4), "preset": PHASES[run.phase].preset, "scenarios": listed_keys(),
                 "machine": run.machine, "started": started.isoformat(timespec="seconds"),
                 **({"native_only": True} if native_only else {})}
     env = system.env | ({"DBFORK_NATIVE_ONLY": "1"} if native_only else {})
@@ -707,7 +699,7 @@ def run_campaign(run: Run, native_only: bool) -> None:
     print(f"campaign {campaign['id']}: {campaign['preset']} preset, native_only {native_only}; {path}", flush=True)
     try:
         record["version"] = server.start()
-        for scenario in SCENARIOS:
+        for scenario in listed_keys():
             attempt = run_attempt(run, env, scenario, campaign, record["version"])
             record["attempts"][scenario] = attempt["attempt_id"]
             write_json(path, record)
@@ -794,7 +786,8 @@ def machine_label(text: str) -> str:
 
 def self_hosted_systems() -> list[str]:
     runnable = set(connector_names())
-    return [key for key, meta in system_catalog().items() if key in runnable and meta["hosted"] == "no"]
+    return [key for key, meta in system_catalog().items()
+            if key in runnable and meta["hosted"] == "no" and "server" in meta]
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

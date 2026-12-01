@@ -5,7 +5,7 @@ requires = ["setuptools>=61.0", "wheel", "grpcio-tools==1.78.1", "protobuf>=6.31
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "db-fork"
+name = "branchbench"
 version = "0.2.0"
 description = "BranchBench benchmark engine, standalone CLIs, and database integrations."
 authors = [{ name = "Elaine", email = "ra3448@columbia.edu" }]
@@ -32,6 +32,9 @@ plotting = ["matplotlib", "numpy", "pandas>=2.3,<3", "scipy"]
 chronos = [
     "chronos-core @ git+https://github.com/mitdbg/chronos@607418d4d06ba1a67be0e9e5a7617132f265a87c#subdirectory=packages/chronos-core",
 ]
+mcp = [
+    "mcp>=1.20,<2",
+]
 
 [dependency-groups]
 dev = ["pytest"]
@@ -43,7 +46,7 @@ include-package-data = true
 include = ["dblib*", "microbench*", "macrobench*", "util*", "db_setup*"]
 
 [tool.setuptools.package-data]
-dblib = ["*.proto", "systems/*/README.md", "systems/*/system.json", "systems/*/install", "systems/*/start", "systems/*/check", "systems/*/stop"]
+dblib = ["*.proto", "systems/*/README.md", "systems/*/system.json", "systems/*/install"]
 microbench = ["*.proto", "*.textproto"]
 macrobench = ["*.proto", "configs/*.textproto", "schema/*.sql"]
 db_setup = ["*.sql", "*.sh"]

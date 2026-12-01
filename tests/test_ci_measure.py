@@ -2,7 +2,7 @@
 
 The steps run for real on the fake backend: the helper's composition root, the
 connector lifecycle, both engine runners and the trace reducer. Only the host
-is replaced: the lifecycle scripts, the process boundary and git.
+is replaced: the server lifecycle, the process boundary and git.
 """
 
 import contextlib
@@ -24,7 +24,7 @@ from dblib import result_collector as rc
 from dblib.connector import Connector, DatabaseHandle
 from macrobench import task_pb2 as mtp
 from macrobench.datagen.ch import CHScale
-from macrobench.scenarios import SCENARIOS
+from macrobench.scenarios import listed_keys
 from microbench.verbs import driver, ops
 from microbench.verbs.grid import BASE
 from tests.fake_backend import FakeSuite
@@ -157,7 +157,7 @@ class FakeConnector(Connector):
 
 
 class Host:
-    """What stands in for the machine: lifecycle scripts, helper processes and git."""
+    """What stands in for the machine: the server lifecycle, helper processes and git."""
 
     def __init__(self, tmp_path, monkeypatch):
         self.connector = FakeConnector(state_dir=tmp_path / "state")
@@ -173,7 +173,7 @@ class Host:
         configs = tmp_path / "presets" / "configs"
         configs.mkdir(parents=True)
         for scenario, body in CONFIGS.items():
-            preset = 'backend: DOLT database_setup { db_name: "preset_db" cleanup: true generated {} } ' + body
+            preset = 'database_setup { db_name: "preset_db" cleanup: true generated {} } ' + body
             (configs / f"{scenario}_mini.textproto").write_text(preset)
             (configs / f"{scenario}.textproto").write_text(preset)
         monkeypatch.setattr(measure, "files", lambda package: configs.parent)
@@ -341,14 +341,14 @@ def test_campaign_writes_six_attempts_and_a_finished_campaign_record(host):
     assert campaign | {"id": "", "started": "", "finished": "", "attempts": {}, "python": "", "platform": "",
                        "environment": {}, "engine": {}} == {
         "schema_version": 4, "suite": "macro-1", "record": "campaign", "phase": "alpha", "id": "",
-        "preset": "mini", "scenarios": list(SCENARIOS), "machine": "host-1", "started": "", "system": "Fake DB",
+        "preset": "mini", "scenarios": listed_keys(), "machine": "host-1", "started": "", "system": "Fake DB",
         "finished": "", "aborted": None, "server": {"started_here": True, "stop": "stopped"}, "attempts": {},
         "version": "FakeDB 1.0", "source": {"commit": COMMIT, "dirty": False, "changed_during_run": False},
         "engine": {}, "python": "", "platform": "", "environment": {}, "execution_profile": "economic_single_vm"}
-    assert campaign["engine"] == {"name": "db-fork", "version": campaign["engine"]["version"],
+    assert campaign["engine"] == {"name": "branchbench", "version": campaign["engine"]["version"],
                                   "url": SOURCE.url, "commit": COMMIT}
     assert campaign["finished"] >= campaign["started"] and set(campaign["environment"]) == {"cpu", "cpus", "memory_bytes"}
-    assert set(attempts) == set(SCENARIOS)
+    assert set(attempts) == set(listed_keys())
     assert campaign["attempts"] == {scenario: record["attempt_id"] for scenario, record in attempts.items()}
     for scenario, record in attempts.items():
         assert set(record) == ATTEMPT_KEYS
@@ -878,21 +878,19 @@ def test_version_and_cleanup_helpers_call_the_connector(host, capsys):
     assert host.connector.databases == {"bb_stuck000"}
 
 
-def test_lifecycle_runs_a_packaged_script_in_its_own_session(tmp_path, monkeypatch):
-    package = tmp_path / "fake_db"
-    package.mkdir()
-    (package / "start").write_text('echo "$FAKE_PORT $(ps -o pgid= -p $$)" > "$DBFORK_STATE_DIR/started"\n')
-    (package / "check").write_text("exit 1\n")
-    (package / "stop").write_text("sleep 30\n")
-    monkeypatch.setattr(measure, "system_dir", lambda key: package)
+def test_lifecycle_runs_the_systems_container_through_the_engine(tmp_path, monkeypatch):
     system = measure.System("fake_db", META, FakeConnector(state_dir=tmp_path), {})
-    env = {"PATH": os.environ["PATH"], "DBFORK_STATE_DIR": str(tmp_path), "FAKE_PORT": "4321"}
+    env = {"PATH": os.environ["PATH"], "DBFORK_STATE_DIR": str(tmp_path)}
+    calls = []
 
-    assert measure.lifecycle(system, "install", env) is True       # a system without the script has nothing to install
+    def run_step(name, step, step_env, *, timeout=None, quiet=False):
+        calls.append((name, step, step_env, timeout, quiet))
+        return step != "check"
+
+    monkeypatch.setattr(measure.engine_lifecycle, "run_step", run_step)
     assert measure.lifecycle(system, "start", env) is True
     assert measure.lifecycle(system, "check", env) is False
-    assert measure.lifecycle(system, "stop", env, timeout_sec=0.2) is False   # a script past its limit failed
-
-    port, group = (tmp_path / "started").read_text().split()
-    # A signal sent to this process group must not reach the server before the run's database is deleted.
-    assert port == "4321" and int(group) != os.getpgrp()
+    assert measure.lifecycle(system, "stop", env, timeout_sec=0.2) is True
+    assert calls == [("fake_db", "start", env, measure.SCRIPT_TIMEOUT_SEC, False),
+                     ("fake_db", "check", env, measure.SCRIPT_TIMEOUT_SEC, True),      # a check that fails is quiet
+                     ("fake_db", "stop", env, 0.2, False)]
