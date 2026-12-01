@@ -10,6 +10,9 @@ import psycopg2
 import pymysql
 
 
+_SKIP_COLUMN_PREFIXES = ("__mo_",)
+
+
 def _is_mysql(conn) -> bool:
     """True for a PyMySQL connection (the dolt_mysql backend)."""
     return isinstance(conn, pymysql.connections.Connection)
@@ -118,6 +121,18 @@ def _get_primary_key_columns(
         ORDER BY ordinal_position DESC;
     """
     pk_columns = _run_sql_query(conn, query, (table_name, table_name))
+    if not pk_columns and _is_mysql(conn):
+        quoted = "`" + table_name.replace("`", "``") + "`"
+        rows = _run_sql_query(conn, f"SHOW KEYS FROM {quoted};")
+        pk_columns = sorted(
+            (
+                (str(row[4]), int(row[3]))
+                for row in rows
+                if row[2] == "PRIMARY"
+                and not str(row[4]).startswith(_SKIP_COLUMN_PREFIXES)
+            ),
+            key=lambda item: item[1],
+        )
     return [(col[0], col[1]) for col in pk_columns]
 
 
@@ -276,7 +291,11 @@ def get_all_columns(
     if _is_mysql(conn):
         query += "AND table_schema = DATABASE()\n"
     columns = _run_sql_query(conn, query, (table_name,))
-    return [col[0] for col in columns]
+    return [
+        col[0]
+        for col in columns
+        if not str(col[0]).startswith(_SKIP_COLUMN_PREFIXES)
+    ]
 
 def get_foreign_key_columns(
     conn: psycopg2.extensions.connection, table_name: str
