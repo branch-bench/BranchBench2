@@ -50,7 +50,7 @@ UBUNTU_AMI_PARAMETER = "/aws/service/canonical/ubuntu/server/24.04/stable/curren
 BOARD = "/home/ubuntu/board"
 PROJECT_TAG = "BranchBenchLeaderboard"
 PHASES = ("alpha", "prod")
-LANES = ("all", "macro", "micro")
+LANES = ("all", "macro", "micro", "dataops")
 MACRO_MODES = ("simulation", "native-only", "both")
 SYSTEM_KEY_RE = re.compile(r"[a-z][a-z0-9_]*")
 # A request file in a system package can set these fields.
@@ -230,13 +230,15 @@ def resolve_request(system: str, raw: Mapping[str, Any], grid: ModuleType, allow
         (_distinct_members(verbs, frozenset(grid.VERBS)), f"verbs must be distinct values from {list(grid.VERBS)}"),
         (_distinct_members(axes, axis_names), f"axes must be distinct values from {sorted(axis_names)}"),
         (macro_mode in ("", *MACRO_MODES), f"macro_mode must be one of {list(MACRO_MODES)}"),
-        (lane != "macro" or not (scales or verbs or axes), "scales, verbs and axes select Microbench points, but lane is macro"),
-        (lane != "micro" or not macro_mode, "macro_mode selects Macrobench campaigns, but lane is micro"),
+        (lane not in ("macro", "dataops") or not (scales or verbs or axes),
+         f"scales, verbs and axes select Microbench points, but lane is {lane}"),
+        (lane not in ("micro", "dataops") or not macro_mode,
+         f"macro_mode selects Macrobench campaigns, but lane is {lane}"),
     )
     problems = [message for accepted, message in checks if not accepted]
     if problems:
         raise RequestError(f"{system}: {'; '.join(problems)}")
-    if lane != "macro":
+    if lane in ("all", "micro"):
         default_scales, default_axes = MICRO_DEFAULTS[phase]
         selected_axes = axes or list(default_axes)
         wanted = scales or default_scales
@@ -527,7 +529,7 @@ def uploaded_files(aws: Aws, run: Run, system: str) -> list[str]:
     if exit_code != 0:
         raise IncompleteUploadError(f"measure.py ended with exit code {exit_code}")
     files = sorted(names - {"worker.json", "worker.log"})
-    record = re.compile(rf"{system}/(macro/\d{{8}}/(campaign|bb)|verbs/\d{{8}}/bb)_[0-9a-f]{{8}}\.json")
+    record = re.compile(rf"{system}/(macro/\d{{8}}/(campaign|bb)|(verbs|dataops)/\d{{8}}/bb)_[0-9a-f]{{8}}\.json")
     unexpected = [name for name in files if not record.fullmatch(name)]
     if unexpected:
         raise IncompleteUploadError(f"the upload holds object(s) that are not records: {unexpected}")

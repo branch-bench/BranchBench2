@@ -30,6 +30,7 @@ on:
           - all
           - macro
           - micro
+          - dataops
       scales:
         description: Comma-separated Microbench warehouse counts from 1,2,4,8. Empty follows the phase (1 for alpha; 1,2,4,8 for prod).
         required: false

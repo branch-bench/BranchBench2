@@ -41,12 +41,14 @@ import datetime as dt
 import importlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import re
 import secrets
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import time
@@ -56,6 +58,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
+import pyarrow.parquet as pq
 from google.protobuf import text_format
 from google.protobuf.json_format import MessageToDict
 
@@ -64,7 +67,15 @@ from dblib.connector import Connector, connector_names, load_connector
 from dblib.systems import load_system, system_catalog, system_dir, system_identity
 from macrobench import task_pb2 as tp
 from macrobench.scenarios import SCENARIOS
-from measure_child import STILL_EXISTS, STORAGE_SCOPE_FILE, VERSION_PREFIX
+from measure_child import (
+    DATAOPS_DATASET,
+    DATAOPS_OPERATIONS,
+    DATAOPS_RANGE_OPERATIONS,
+    DATAOPS_TABLE,
+    STILL_EXISTS,
+    STORAGE_SCOPE_FILE,
+    VERSION_PREFIX,
+)
 from microbench.verbs.grid import AXES, BASE, SCALES, SMOKE_BASE, VERBS, points_for_run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,6 +87,13 @@ ENGINE = "db-fork"
 MACRO_SCHEMA_VERSION = 4
 MACRO_SUITE = "macro-1"
 VERBS_SUITE = "verbs-1"
+DATAOPS_SUITE = "dataops-1"
+DATAOPS_CLIENTS = (1, 8)
+DATAOPS_RANGE_SIZE = 100
+DATAOPS_CALLS = 200
+DATAOPS_WARMUP = 20
+DATAOPS_DEADLINE_MIN = 60
+STORAGE_SCOPES = ("database", "server", "project")
 EXECUTION_PROFILE = "economic_single_vm"  # the client and the server share this one host
 MACRO_MODES = {"simulation": (False,), "native-only": (True,), "both": (False, True)}  # native_only per campaign
 MACHINE_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -447,6 +465,156 @@ def run_verbs(run: Run, scale: int, verbs: list[str], axes: list[str], smoke: bo
         raise MeasureError("the measured sources changed during the run")
 
 
+@dataclass(frozen=True)
+class DataOpsCall:
+    """One timed call of one client: an EXEC row of the engine's result file."""
+
+    ok: bool
+    latency: float
+    start: float
+    end: float
+    storage_before: int = 0
+    storage_after: int = 0
+
+
+def _dataops_latency(latencies: list[float]) -> dict | None:
+    if not latencies:
+        return None
+    ordered = sorted(latencies)
+    deciles = statistics.quantiles(ordered, n=10, method="inclusive") if ordered[0] < ordered[-1] else [ordered[0]] * 9
+    return {"n": len(ordered), "mean": statistics.fmean(ordered), "min": ordered[0], "p10": deciles[0],
+            "p50": statistics.median(ordered), "p90": deciles[8], "max": ordered[-1]}
+
+
+def _dataops_storage(calls: list[DataOpsCall], clients: int, scope: object) -> dict | None:
+    deltas = [call.storage_after - call.storage_before for call in calls
+              if call.ok and call.storage_before > 0 and call.storage_after > 0]
+    if clients != 1 or scope not in STORAGE_SCOPES or not deltas:
+        return None
+    return {"scope": scope, "n": len(deltas), "p50": statistics.median(deltas), "min": min(deltas), "max": max(deltas)}
+
+
+def read_dataops_point(outdir: Path, database: str, operation: str, clients: int, calls_per_client: int,
+                       range_size: int) -> dict | None:
+    """Summarize one data-operation point from the engine's summary and result rows."""
+    run_id = f"{database}_{operation}_c{clients}"
+    summary_file = outdir / f"{run_id}_{DATAOPS_OPERATIONS[operation]}_threads{clients}_summary.json"
+    rows_file = outdir / f"{run_id}.parquet"
+    columns = ["op_name", "status", "latency", "start_time", "end_time", "disk_size_before", "disk_size_after"]
+    try:
+        engine = json.loads(summary_file.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(engine, dict):
+        return None
+    if rows_file.is_file():
+        try:
+            rows = pq.ParquetFile(rows_file).read(columns=columns).to_pylist()
+        except (OSError, ValueError):
+            return None
+    elif engine.get("total_ops") == 0:
+        rows = []
+    else:
+        return None
+    scope = read_json(outdir / STORAGE_SCOPE_FILE)
+    calls = [DataOpsCall(row["status"] == "OK", float(row["latency"]), float(row["start_time"]), float(row["end_time"]),
+                         int(row["disk_size_before"] or 0), int(row["disk_size_after"] or 0))
+             for row in rows if row["op_name"] == "EXEC"]
+    succeeded = [call for call in calls if call.ok]
+    failed_rows = len(calls) - len(succeeded)
+    raised = engine.get("failed_ops")
+    failed = raised if type(raised) is int and raised >= failed_rows else failed_rows
+    clocked = [call for call in calls if call.start > 0 and call.end > 0]
+    span = max((call.end for call in clocked), default=0.0) - min((call.start for call in clocked), default=0.0)
+    raw_interval = engine.get("elapsed_time")
+    interval_sec = float(raw_interval) if type(raw_interval) in (int, float) and math.isfinite(raw_interval) and raw_interval > 0 else math.nan
+    usable = math.isfinite(interval_sec) and interval_sec > 0
+    samples = [call.latency for call in succeeded]
+    return {
+        "id": f"{operation}:clients={clients}",
+        "operation": operation,
+        "clients": clients,
+        "range_size": range_size if operation in DATAOPS_RANGE_OPERATIONS else None,
+        "intended": clients * calls_per_client,
+        "successful": len(succeeded),
+        "failed": failed,
+        "interval_sec": interval_sec if usable else None,
+        "throughput_ops_per_sec": (len(succeeded) / interval_sec if usable else None) if succeeded else None,
+        "latency": _dataops_latency(samples),
+        "samples_sec": samples,
+        "summed_latency_sec": math.fsum(samples),
+        "storage": _dataops_storage(calls, clients, scope),
+        "raw": {"ok_calls": len(succeeded), "failed_calls": failed_rows, "span_sec": span},
+        "engine": {key: engine.get(key) for key in ("total_ops", "failed_ops", "elapsed_time", "throughput", "wall_time")},
+    }
+
+
+def run_dataops(run: Run) -> None:
+    """Measure the point and range data-operation lane and write its record."""
+    system = run.system
+    run_id = f"bb_{secrets.token_hex(4)}"
+    outdir = system.state_dir / "dataops" / run_id
+    outdir.mkdir(parents=True)
+    started = utc_now()
+    operations = list(DATAOPS_OPERATIONS)
+    clients = list(DATAOPS_CLIENTS)
+    child = [
+        "dataops", "--system", system.key, "--database", run_id,
+        "--operations", ",".join(operations),
+        "--clients", ",".join(map(str, clients)),
+        "--range-size", str(DATAOPS_RANGE_SIZE),
+        "--calls", str(DATAOPS_CALLS),
+        "--warmup", str(DATAOPS_WARMUP),
+    ]
+    server = Server(system, system.env)
+    try:
+        version = server.start()
+        try:
+            exit_code, timed_out = run_child(child, outdir, system.env, DATAOPS_DEADLINE_MIN * 60)
+        finally:
+            cleanup = verified_cleanup(system, run_id)
+    finally:
+        server.stop()
+    points = [point for operation in operations for count in clients
+              if (point := read_dataops_point(outdir, run_id, operation, count, DATAOPS_CALLS, DATAOPS_RANGE_SIZE)) is not None]
+    record = {
+        "suite": DATAOPS_SUITE,
+        "phase": run.phase,
+        "run_id": run_id,
+        "system": system.meta["system"],
+        "machine": run.machine,
+        "date": started.date().isoformat(),
+        "started": started.isoformat(timespec="seconds"),
+        "version": version,
+        "native_only": False,
+        "workload": {
+            "dataset": DATAOPS_DATASET,
+            "table": DATAOPS_TABLE,
+            "operations": operations,
+            "clients": clients,
+            "range_size": DATAOPS_RANGE_SIZE,
+            "calls_per_client": DATAOPS_CALLS,
+            "warmup_calls_per_client": DATAOPS_WARMUP,
+        },
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "cleanup": cleanup,
+        "server": server.state(),
+        "points": masked(points),
+        **provenance(run.source),
+    }
+    path = run.record_path("dataops", started, run_id)
+    write_json(path, record)
+    print(f"dataops {run_id}: exit {exit_code}, timed out {timed_out}, cleanup {cleanup['status']}, "
+          f"server {server.stop_verdict}; {path}", flush=True)
+    if cleanup["status"] != "verified":
+        raise MeasureError(f"database cleanup {cleanup['status']}: {cleanup['detail']}")
+    if server.stop_verdict != "stopped":
+        raise MeasureError("the server did not stop")
+    if record["source"]["changed_during_run"]:
+        raise MeasureError("the measured sources changed during the run")
+
+
 def effective_config(scenario: str, preset: str, run_id: str) -> tuple[tp.MacroBenchConfig, dict]:
     """Return the engine's preset bound to this attempt, and the workload it
     describes: the same config without the run id. The child receives its
@@ -585,13 +753,16 @@ def sigterm_interrupts() -> Iterator[None]:
 
 
 def measure(args: argparse.Namespace) -> None:
-    """Run every step of the request, the verb grid before the agent workflows."""
+    """Run every step of the request: verb grid, data operations, then agent workflows."""
     run = Run(load(args.system), args.phase, args.machine, args.output.expanduser().resolve(), committed_source())
     with sigterm_interrupts():
         for scale in args.scales if args.lane in ("all", "micro") else ():
             print(f"=== [micro:{'smoke:' if args.smoke else ''}W={scale}] {args.system} (machine={args.machine}) ===",
                   flush=True)
             run_verbs(run, scale, args.verbs, args.axes, args.smoke)
+        if args.lane in ("all", "dataops") and not args.smoke:
+            print(f"=== [dataops] {args.system} (machine={args.machine}) ===", flush=True)
+            run_dataops(run)
         for native_only in MACRO_MODES[args.macro_mode] if args.lane in ("all", "macro") else ():
             mode = "native-only" if native_only else "simulation"
             print(f"=== [macro:{PHASES[args.phase].preset}:{mode}] {args.system} (machine={args.machine}) ===",
@@ -630,8 +801,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--system", required=True, choices=self_hosted_systems(), help="system key under dblib/systems")
     parser.add_argument("--phase", required=True, choices=sorted(PHASES))
-    parser.add_argument("--lane", required=True, choices=("all", "macro", "micro"))
-    parser.add_argument("--output", required=True, type=Path, help="directory that receives <system>/{macro,verbs}/")
+    parser.add_argument("--lane", required=True, choices=("all", "macro", "micro", "dataops"))
+    parser.add_argument("--output", required=True, type=Path, help="directory that receives <system>/{macro,verbs,dataops}/")
     parser.add_argument("--machine", required=True, type=machine_label, help="machine label that every record carries")
     parser.add_argument("--scales", type=selection(SCALES, "warehouse counts"),
                         help="comma-separated warehouse counts of the verb grid")
@@ -659,9 +830,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     # phase's sizes follow the selection; a size that the caller names must have points.
     candidates = args.scales or list(phase.scales)
     without_points = [scale for scale in candidates if not points_for_run(scale, args.verbs, args.axes)]
-    if args.lane != "macro" and without_points and (args.scales or without_points == candidates):
+    if args.lane in ("all", "micro") and without_points and (args.scales or without_points == candidates):
         parser.error(f"W={','.join(map(str, without_points))} selects no grid point with these verbs and axes")
-    args.scales = [scale for scale in candidates if scale not in without_points]
+    args.scales = [scale for scale in candidates if scale not in without_points] if args.lane in ("all", "micro") else []
     return args
 
 

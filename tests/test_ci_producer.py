@@ -564,3 +564,26 @@ def test_only_a_cancelled_run_or_two_normal_observations_terminate_workers(
                         ("cancelled()", str(cancelled_in_finish)), ("always()", "True"), ("&&", "and"), ("||", "or")):
         python = python.replace(text, value)
     assert eval(python, {"__builtins__": {}}) is terminates, python
+
+
+def test_dataops_lane_is_planned_and_uploaded_records_are_accepted() -> None:
+    grid = producer.load_grid(ROOT)
+    job = producer.resolve_request("dolt", {"phase": "prod", "lane": "dataops"}, grid, producer.MANUAL_FIELDS)
+    assert (job.phase, job.lane, job.scales) == ("prod", "dataops", ())
+    with pytest.raises(producer.RequestError, match="lane is dataops"):
+        producer.resolve_request("dolt", {"phase": "prod", "lane": "dataops", "scales": [1]}, grid, producer.MANUAL_FIELDS)
+    with pytest.raises(producer.RequestError, match="lane is dataops"):
+        producer.resolve_request("dolt", {"phase": "prod", "lane": "dataops", "macro_mode": "both"}, grid, producer.MANUAL_FIELDS)
+    run = producer.Run(bucket="b", run_id="99", attempt="1", sha="a" * 40, repository="org/repo",
+                       project="p", owner="o", instance_profile="profile")
+    prefix = run.prefix("dolt")
+    record_key = f"dolt/dataops/20261201/bb_0a1b2c3d.json"
+
+    def fake_aws(*args: str):
+        if args[:2] == ("s3api", "list-objects-v2"):
+            return [prefix + "worker.json", prefix + record_key]
+        if args[:2] == ("s3", "cp"):
+            return {"exit_code": 0}
+        raise AssertionError(args)
+
+    assert producer.uploaded_files(fake_aws, run, "dolt") == [record_key]

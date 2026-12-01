@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import traceback
 from argparse import Namespace
@@ -56,6 +57,51 @@ PAPER_BASE = {"scale": 1, "rows": 100, "age": 0, "live": 1, "commits": 1, "writt
 SMOKE_BASE = PAPER_BASE | {"rows": 1, "written": 1, "upstream": 1, "distance": 1}
 
 
+class _DataOpsConn:
+    """Wrap FakeSuite Conn so psycopg2 %(name)s named parameters run on sqlite."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.raw = inner.raw
+
+    def cursor(self):
+        cur = self._inner.cursor()
+        orig = cur.execute
+
+        def execute(q, vars=None):
+            if isinstance(vars, dict):
+                q = re.sub(r"%\((\w+)\)s", r":\1", q)
+            return orig(q, vars)
+
+        cur.execute = execute
+        return cur
+
+    def close(self):
+        pass
+
+    def copy(self):
+        return _DataOpsConn(self._inner.copy())
+
+
+class DataOpsFakeSuite(FakeSuite):
+    """FakeSuite that exposes the item table DDL for runner2's SQL generator."""
+
+    def get_table_schema(self, table_name):
+        return (
+            "CREATE TABLE item (\n"
+            "  i_id INT NOT NULL,\n"
+            "  i_im_id INT,\n"
+            "  i_name VARCHAR(24),\n"
+            "  i_price DECIMAL(5, 2),\n"
+            "  i_data VARCHAR(50),\n"
+            "  PRIMARY KEY (i_id)\n"
+            ");"
+        )
+
+    def close(self):
+        pass
+
+
 class FakeConnector(Connector):
     """Databases are names in a set. Each one is a fresh in-memory fake backend."""
 
@@ -66,19 +112,38 @@ class FakeConnector(Connector):
         super().__init__(state_dir=state_dir)
         self.databases = set()
         self.undeletable = set()
+        self.suites = {}
+        self.loaded = set()
 
     def scope(self):
         return {"host": "127.0.0.1", "port": 1}
 
     def provision(self, db):
         self.databases.add(db)
+        self.suites[db] = DataOpsFakeSuite(rc.ResultCollector())
         return DatabaseHandle(db, "main")
 
     def load(self, database, dump):
-        raise NotImplementedError
+        self.loaded.add(database.name)
+        suite = self.suites[database.name]
+        with suite.conn.cursor() as cur:
+            cur.execute("CREATE TABLE item (i_id INT PRIMARY KEY, i_im_id INT, i_name VARCHAR(24), i_price DECIMAL(5,2), i_data VARCHAR(50))")
+            for i in range(1, 201):
+                cur.execute("INSERT INTO item VALUES (%s, %s, %s, %s, %s)", (i, i, f"item_{i}", 10.0 + i, f"data_{i}"))
 
     def prepare_target(self, database):
-        return shared_target(FakeSuite(rc.ResultCollector()))[0]
+        if database.name not in self.loaded:
+            return shared_target(FakeSuite(rc.ResultCollector()))[0]
+        base = self.suites[database.name]
+        from dblib.target import PreparedTarget, SuiteRequest
+
+        def open_suite(request: SuiteRequest):
+            worker = DataOpsFakeSuite(request.result_collector, measure_storage=request.measure_storage)
+            worker.conn = _DataOpsConn(base.conn.copy())
+            worker.branches["main"] = worker.conn
+            return worker
+
+        return PreparedTarget("main", DataOpsFakeSuite, open_suite)
 
     def delete(self, db):
         if db not in self.undeletable:
@@ -645,6 +710,7 @@ def test_measure_runs_the_verb_grid_before_the_agent_workflows(host, monkeypatch
     monkeypatch.setattr(measure, "load", lambda key: host.system)
     monkeypatch.setattr(measure, "run_verbs",
                         lambda run, scale, verbs, axes, smoke: steps.append(("micro", run.phase, scale, smoke)))
+    monkeypatch.setattr(measure, "run_dataops", lambda run: steps.append(("dataops", run.phase)))
     monkeypatch.setattr(measure, "run_campaign", lambda run, native_only: steps.append(("macro", run.phase, native_only)))
 
     def request(phase, lane, scales, macro_mode, smoke=False):
@@ -653,12 +719,51 @@ def test_measure_runs_the_verb_grid_before_the_agent_workflows(host, monkeypatch
 
     measure.measure(request("prod", "all", [1, 2], "both"))
     measure.measure(request("prod", "micro", [4], "both"))
+    measure.measure(request("prod", "dataops", [], "both"))
     measure.measure(request("alpha", "macro", [1], "native-only"))
     measure.measure(request("alpha", "micro", [1], "simulation", smoke=True))
 
-    assert steps == [("micro", "prod", 1, False), ("micro", "prod", 2, False), ("macro", "prod", False),
-                     ("macro", "prod", True), ("micro", "prod", 4, False), ("macro", "alpha", True),
-                     ("micro", "alpha", 1, True)]
+    assert steps == [("micro", "prod", 1, False), ("micro", "prod", 2, False), ("dataops", "prod"),
+                     ("macro", "prod", False), ("macro", "prod", True), ("micro", "prod", 4, False),
+                     ("dataops", "prod"), ("macro", "alpha", True), ("micro", "alpha", 1, True)]
+
+
+def test_dataops_record_measures_all_four_operations_without_digest_or_verdict(host, monkeypatch):
+    from util import db_helpers
+
+    monkeypatch.setattr(measure, "DATAOPS_CLIENTS", (1, 2))
+    monkeypatch.setattr(measure, "DATAOPS_CALLS", 2)
+    monkeypatch.setattr(measure, "DATAOPS_WARMUP", 1)
+    monkeypatch.setattr(db_helpers, "_set_search_path", lambda conn: None)
+    monkeypatch.setattr(db_helpers, "_get_primary_key_columns", lambda conn, table: [("i_id", 1)])
+    monkeypatch.setattr(db_helpers, "get_foreign_key_columns", lambda conn, table: [])
+    monkeypatch.setattr(db_helpers, "get_all_columns", lambda conn, table: ["i_id", "i_im_id", "i_name", "i_price", "i_data"])
+    monkeypatch.setattr(db_helpers, "get_column_types", lambda conn, table: {
+        "i_id": "integer", "i_im_id": "integer", "i_name": "character varying", "i_price": "numeric", "i_data": "character varying",
+    })
+
+    measure.run_dataops(host.run("prod"))
+
+    [record] = host.records("dataops").values()
+    assert (record["suite"], record["phase"], record["system"], record["exit_code"], record["timed_out"]) == (
+        "dataops-1", "prod", "Fake DB", 0, False)
+    assert "outcome" not in record
+    assert not [key for key in keys_of(record) if "sha" in key.lower() or "digest" in key or "hash" in key]
+    assert record["cleanup"]["status"] == "verified" and record["server"] == {"started_here": True, "stop": "stopped"}
+    assert record["workload"] == {
+        "dataset": "db_setup/ch_benchmark_seed.sql", "table": "item",
+        "operations": ["point_read", "range_read", "point_update", "range_update"],
+        "clients": [1, 2], "range_size": 100, "calls_per_client": 2, "warmup_calls_per_client": 1,
+    }
+    assert [point["id"] for point in record["points"]] == [
+        f"{op}:clients={c}" for op in ("point_read", "range_read", "point_update", "range_update") for c in (1, 2)
+    ]
+    assert all(point["successful"] == point["intended"] and point["failed"] == 0 for point in record["points"])
+    assert [action for action, _, _ in host.helpers] == ["version", "dataops", "cleanup"]
+    assert host.connector.databases == set()
+    parsed = measure.parse_args(["--system", "dolt", "--phase", "prod", "--lane", "dataops",
+                                 "--output", "board", "--machine", "host-1"])
+    assert (parsed.lane, parsed.scales) == ("dataops", [])
 
 
 def test_smoke_runs_the_verb_grid_once_and_no_agent_workflow(host, monkeypatch, capsys):
