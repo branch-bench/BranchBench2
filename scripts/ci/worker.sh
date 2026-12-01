@@ -83,7 +83,7 @@ as_ubuntu env -C "$repo" PGSQL_DATA_DIR="$data_dir" \
     uv run --frozen python scripts/ci/measure.py "${MEASURE_ARGS[@]}" || status=$?
 
 # The upload: every record, then worker.json.
-for lane in macro verbs; do
+for lane in macro verbs dataops; do
     [ -d "$BOARD/$SYSTEM/$lane" ] || continue
     while IFS= read -r file; do
         put "${file#"$BOARD"/}" "$file" application/json
